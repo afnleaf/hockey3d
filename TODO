@@ -2,11 +2,10 @@
 
 ## 3D
 - [x] better arena render https://www.scotiabankarena.com/assets/img/live-tsp-240926-venueshots-banners-1949-3-595420d67e.jpg
-- [] optimize shaders/gfx and make it lightweight graphically
 - [1/2] arena stands
-- [] rulebook changes respect the year 2009 to present
+- [] optimize shaders/gfx and make it lightweight graphically
 - [] 3d models acting out the events with proper numbers and animations
-- [] heats maps
+- [] heats maps, as data comes in over the timeline
 - [] sounds per event
 - [] 3d engine change out of three.js prototype (raylib?)
 
@@ -20,7 +19,10 @@
     - jumbotron scoreboard ui timeline, etc?
 
 ## Infra
+- [] nhl edge 2.0 api relay
 - [] probably move to a cloudflare worker
+- [] decide what this relay is allowed to do
+- [] convert nhl api to our data format and db? (serialized json -> real data)
 
 ## Stats
 - [] study other hockey statistics websites
@@ -28,7 +30,8 @@
 ## deferred
 - [] referee icon per type of penalty https://cvfirebirds.com/wp-content/uploads/2022/08/refsignals.jpeg
 - [] center ice team logo placements maximize size
-
+- [] rulebook changes respect the year 2009 to present
+- [] our own automated data tracking from nhl game replays
 
 ## done
 - [x] basic game browser 

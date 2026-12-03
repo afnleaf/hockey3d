@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Local serve: the relay on http://127.0.0.1:8790 serves the packed
 # output/index.html at / and the data under /v1.
-# --dev also serves the unpacked public/ on http://localhost:8000.
+# --dev also serves the unpacked public/ on http://localhost:8083.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -12,7 +12,6 @@ bun install --cwd "$here" --frozen-lockfile
 bun "$here/build_icons.ts"
 bun build "$here/three_global.js" --format iife --minify --outfile "$here/public/three.js"
 
-export RELAY_ALLOWED_ORIGINS="${RELAY_ALLOWED_ORIGINS:-http://localhost:8000,null,https://chetgdp.github.io,https://afnleaf.github.io}"
 export RELAY_CACHE_DIR="${RELAY_CACHE_DIR:-$relay_dir/cache}"
 export RELAY_INDEX="${RELAY_INDEX:-$here/../output/index.html}"
 
@@ -35,5 +34,5 @@ class NoStore(http.server.SimpleHTTPRequestHandler):
         super().end_headers()
 
 handler = functools.partial(NoStore, directory=sys.argv[1])
-http.server.ThreadingHTTPServer(("127.0.0.1", 8000), handler).serve_forever()
+http.server.ThreadingHTTPServer(("127.0.0.1", 8083), handler).serve_forever()
 PY

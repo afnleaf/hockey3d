@@ -1,10 +1,117 @@
-use axum::{Router, routing::get};
-use std::sync::{
-    Arc,
-    atomic::{AtomicUsize, Ordering},
+use axum::{
+    Router,
+    extract::{Path, State},
+    http::StatusCode,
+    response::{IntoResponse, Response},
+    routing::get,
 };
+use rusqlite::Connection;
+use serde_json::Value;
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicU64, AtomicUsize, Ordering},
+};
+use std::time::{Duration, Instant};
 
 const ORIGIN: &str = "https://hockey.example";
+const GAME: &str = "2026020224";
+const OVERSIZED: &str = "2026029999";
+const WRONG_ID: &str = "2026029998";
+const OTHER_GAME: &str = "2026020225";
+const T0: u64 = 1_800_000_000;
+const DAY: u64 = 86400;
+
+/// Captures relay logs. The relay runs on the test's current-thread
+/// runtime, so a thread-local subscriber sees all of its events.
+#[derive(Clone, Default)]
+struct Logs(Arc<Mutex<Vec<u8>>>);
+
+impl Logs {
+    fn start() -> (Self, tracing::subscriber::DefaultGuard) {
+        use tracing_subscriber::util::SubscriberInitExt;
+        let logs = Logs::default();
+        let guard = tracing_subscriber::fmt()
+            .with_writer(logs.clone())
+            .with_ansi(false)
+            .with_max_level(tracing::Level::INFO)
+            .set_default();
+        (logs, guard)
+    }
+    fn matching(&self, needle: &str) -> Vec<String> {
+        let b = self.0.lock().unwrap();
+        String::from_utf8_lossy(&b)
+            .lines()
+            .filter(|l| l.contains(needle))
+            .map(Into::into)
+            .collect()
+    }
+}
+
+impl std::io::Write for Logs {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(b);
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Logs {
+    type Writer = Logs;
+    fn make_writer(&'a self) -> Logs {
+        self.clone()
+    }
+}
+
+/// Scripted NHL upstream: counts hits per feed and fails on request.
+#[derive(Default)]
+struct Mock {
+    state: Mutex<String>,
+    /// Bumped to change the pbp body, and so the game hash.
+    rev: AtomicUsize,
+    /// "pbp", "shifts", "all", or "" for none.
+    fail: Mutex<&'static str>,
+    delay_ms: AtomicU64,
+    pbp: AtomicUsize,
+    boxscore: AtomicUsize,
+    shifts: AtomicUsize,
+    sched: AtomicUsize,
+    logo: AtomicUsize,
+}
+
+impl Mock {
+    fn set_state(&self, s: &str) {
+        *self.state.lock().unwrap() = s.into();
+    }
+    fn fail(&self, feed: &'static str) {
+        *self.fail.lock().unwrap() = feed;
+    }
+    /// Hits on pbp, boxscore, shifts.
+    fn feeds(&self) -> [usize; 3] {
+        [&self.pbp, &self.boxscore, &self.shifts]
+            .map(|c| c.load(Ordering::SeqCst))
+    }
+    fn total(&self) -> usize {
+        self.feeds().iter().sum::<usize>()
+            + self.sched.load(Ordering::SeqCst)
+            + self.logo.load(Ordering::SeqCst)
+    }
+    async fn feed(&self, name: &'static str, body: String) -> Response {
+        let c = match name {
+            "pbp" => &self.pbp,
+            _ => &self.shifts,
+        };
+        c.fetch_add(1, Ordering::SeqCst);
+        let ms = self.delay_ms.load(Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(ms)).await;
+        let fail = *self.fail.lock().unwrap();
+        if fail == name || fail == "all" {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+        body.into_response()
+    }
+}
 
 async fn spawn(router: Router) -> String {
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -15,140 +122,492 @@ async fn spawn(router: Router) -> String {
 
 fn client() -> reqwest::Client {
     let mut h = reqwest::header::HeaderMap::new();
-    h.insert(nhl_record_relay::APP_HEADER, nhl_record_relay::APP_NAME.parse().unwrap());
-    reqwest::Client::builder().default_headers(h).build().unwrap()
+    h.insert(
+        nhl_record_relay::APP_HEADER,
+        nhl_record_relay::APP_NAME.parse().unwrap(),
+    );
+    reqwest::Client::builder()
+        .default_headers(h)
+        .build()
+        .unwrap()
 }
 
 async fn fetch(url: String) -> reqwest::Result<reqwest::Response> {
     client().get(url).send().await
 }
 
-async fn setup(state: &'static str) -> (String, Arc<AtomicUsize>, tempfile::TempDir) {
+type M = State<Arc<Mock>>;
+
+async fn pbp(State(m): M, Path(id): Path<String>) -> Response {
+    let rev = m.rev.load(Ordering::SeqCst);
+    let state = m.state.lock().unwrap().clone();
+    let body = match id.as_str() {
+        OVERSIZED => "x".repeat(9 * 1024 * 1024),
+        WRONG_ID => format!(r#"{{"id":{GAME},"gameState":"{state}"}}"#),
+        _ => format!(
+            r#"{{"id":{id},"gameState":"{state}","rev":{rev},"plays":[]}}"#
+        ),
+    };
+    m.feed("pbp", body).await
+}
+
+async fn boxscore(State(m): M) -> &'static str {
+    m.boxscore.fetch_add(1, Ordering::SeqCst);
+    "{}"
+}
+
+async fn shifts(State(m): M) -> Response {
+    m.feed("shifts", r#"{"data":[],"total":0}"#.into()).await
+}
+
+async fn schedule(State(m): M, Path(d): Path<String>) -> Response {
+    m.sched.fetch_add(1, Ordering::SeqCst);
+    if *m.fail.lock().unwrap() == "schedule" {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    format!(r#"{{"date":"{d}","gameWeek":[]}}"#).into_response()
+}
+
+async fn logo(
+    State(m): M,
+    Path((_, f)): Path<(String, String)>,
+) -> Response {
+    m.logo.fetch_add(1, Ordering::SeqCst);
+    let svg = "image/svg+xml";
+    match f.as_str() {
+        "HTM_dark.svg" => {
+            ([("content-type", "text/html")], "<svg/>".to_owned())
+        }
+        "BIG_dark.svg" => ([("content-type", svg)], "x".repeat(600 * 1024)),
+        _ => ([("content-type", svg)], format!("<svg id=\"{f}\"/>")),
+    }
+    .into_response()
+}
+
+fn upstream(m: Arc<Mock>) -> Router {
+    Router::new()
+        .route("/v1/gamecenter/{id}/play-by-play", get(pbp))
+        .route("/v1/gamecenter/{id}/boxscore", get(boxscore))
+        .route("/stats/rest/en/shiftcharts", get(shifts))
+        .route("/v1/schedule/{date}", get(schedule))
+        .route("/logos/{folder}/svg/{f}", get(logo))
+        .with_state(m)
+}
+
+struct Env {
+    relay: String,
+    m: Arc<Mock>,
+    dir: tempfile::TempDir,
+    clock: Arc<AtomicU64>,
+}
+
+impl Env {
+    fn tick(&self, secs: u64) {
+        self.clock.fetch_add(secs, Ordering::SeqCst);
+    }
+    fn db(&self) -> Connection {
+        let c = Connection::open(self.dir.path().join("relay.db")).unwrap();
+        c.busy_timeout(Duration::from_secs(5)).unwrap();
+        c
+    }
+    fn rows(&self) -> i64 {
+        self.db()
+            .query_row("SELECT count(*) FROM games", [], |r| r.get(0))
+            .unwrap()
+    }
+    fn sql(&self, q: &str) {
+        self.db().execute_batch(q).unwrap();
+    }
+    fn off_since(&self) -> Option<i64> {
+        self.db()
+            .query_row("SELECT off_since FROM games", [], |r| r.get(0))
+            .unwrap()
+    }
+    async fn get(&self) -> (u16, String) {
+        let r = fetch(format!("{}/v1/game/{GAME}", self.relay))
+            .await
+            .unwrap();
+        (r.status().as_u16(), r.text().await.unwrap())
+    }
+    async fn json(&self) -> Value {
+        let (code, body) = self.get().await;
+        assert_eq!(code, 200, "{body}");
+        serde_json::from_str(&body).unwrap()
+    }
+}
+
+fn count(dir: &std::path::Path, table: &str) -> i64 {
+    Connection::open(dir.join("relay.db"))
+        .unwrap()
+        .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+        .unwrap()
+}
+
+fn assert_only_db(dir: &std::path::Path) {
+    for f in std::fs::read_dir(dir).unwrap() {
+        let name = f.unwrap().file_name().into_string().unwrap();
+        assert!(name.starts_with("relay.db"), "unexpected file {name}");
+    }
+}
+
+async fn setup(state: &str) -> Env {
     setup_with(state, |_| {}).await
 }
 
 async fn setup_with(
-    state: &'static str,
+    state: &str,
     tweak: impl FnOnce(&mut nhl_record_relay::Config),
-) -> (String, Arc<AtomicUsize>, tempfile::TempDir) {
-    let hits = Arc::new(AtomicUsize::new(0));
-    let h = hits.clone();
-    let h2 = hits.clone();
-    let h3 = hits.clone();
-    let upstream = spawn(
-        Router::new()
-            .route(
-                "/v1/gamecenter/{id}/play-by-play",
-                get(move |axum::extract::Path(id): axum::extract::Path<String>| {
-                    h.fetch_add(1, Ordering::SeqCst);
-                    async move {
-                        if id == "2026029999" {
-                            return "x".repeat(9 * 1024 * 1024);
-                        }
-                        format!(r#"{{"gameState":"{state}","plays":[]}}"#)
-                    }
-                }),
-            )
-            .route(
-                "/v1/schedule/{date}",
-                get(move |axum::extract::Path(d): axum::extract::Path<String>| {
-                    h2.fetch_add(1, Ordering::SeqCst);
-                    async move { format!(r#"{{"date":"{d}","gameWeek":[]}}"#) }
-                }),
-            )
-            .route(
-                "/logos/nhl/svg/{f}",
-                get(move |axum::extract::Path(f): axum::extract::Path<String>| {
-                    h3.fetch_add(1, Ordering::SeqCst);
-                    async move {
-                        let svg = "image/svg+xml";
-                        match f.as_str() {
-                            "HTM_dark.svg" => ([("content-type", "text/html")], "<svg/>".to_owned()),
-                            "BIG_dark.svg" => ([("content-type", svg)], "x".repeat(600 * 1024)),
-                            _ => ([("content-type", svg)], format!("<svg id=\"{f}\"/>")),
-                        }
-                    }
-                }),
-            ),
-    )
-    .await;
+) -> Env {
+    let m = Arc::new(Mock::default());
+    m.set_state(state);
+    let up = spawn(upstream(m.clone())).await;
     let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(AtomicU64::new(T0));
     let mut cfg = nhl_record_relay::Config {
         cache_dir: dir.path().into(),
-        web_base: upstream.clone(),
-        stats_base: upstream.clone(),
-        assets_base: upstream,
+        web_base: up.clone(),
+        stats_base: up.clone(),
+        assets_base: up,
         index: Some(dir.path().join("index.html")),
-        public: false,
+        bind: "127.0.0.1:0".parse().unwrap(),
         rate_burst: 1000,
         rate_per_sec: 1000.0,
     };
     tweak(&mut cfg);
-    let relay = spawn(nhl_record_relay::app(cfg)).await;
-    (relay, hits, dir)
+    let relay =
+        spawn(nhl_record_relay::relay_with_clock(cfg, clock.clone())).await;
+    Env {
+        relay,
+        m,
+        dir,
+        clock,
+    }
 }
 
 #[tokio::test]
-async fn final_game_is_cached_and_cors_open_to_any_origin() {
-    let (relay, hits, _d) = setup("OFF").await;
+async fn game_is_one_combined_body_from_pbp_and_shifts() {
+    let e = setup("LIVE").await;
+    let r = fetch(format!("{}/v1/game/{GAME}", e.relay)).await.unwrap();
+    assert_eq!(r.status(), 200);
+    assert_eq!(r.headers()["content-type"], "application/json");
+    assert_eq!(r.headers()["cache-control"], "max-age=15");
+    let etag = r.headers()["etag"].to_str().unwrap().to_owned();
+    let body = r.bytes().await.unwrap();
+    assert_eq!(etag, format!("\"{}\"", blake3::hash(&body).to_hex()));
+    let v: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v["id"], GAME.parse::<u64>().unwrap());
+    assert_eq!(v["state"], "LIVE");
+    assert_eq!(v["pbp"]["rev"], 0);
+    assert_eq!(v["shifts"]["total"], 0);
+    assert_eq!(e.m.feeds(), [1, 0, 1]);
+    assert_eq!(e.rows(), 1);
+    assert_eq!(e.json().await, v);
+    assert_eq!(e.m.feeds(), [1, 0, 1], "not due, no boxscore");
+}
+
+#[tokio::test]
+async fn matching_etag_is_304_without_body() {
+    let e = setup("OFF").await;
+    let url = format!("{}/v1/game/{GAME}", e.relay);
+    let r = fetch(url.clone()).await.unwrap();
+    let etag = r.headers()["etag"].clone();
     let c = client();
-    let url = format!("{relay}/v1/gamecenter/2026020224/play-by-play");
-    let r = c.get(&url).header("Origin", ORIGIN).send().await.unwrap();
+    let r = c
+        .get(&url)
+        .header("If-None-Match", etag.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 304);
+    assert_eq!(r.headers()["etag"], etag);
+    assert!(r.bytes().await.unwrap().is_empty());
+    let r = c
+        .get(&url)
+        .header("If-None-Match", "\"stale\"")
+        .send()
+        .await
+        .unwrap();
     assert_eq!(r.status(), 200);
-    assert_eq!(r.headers()["access-control-allow-origin"], "*");
-    assert!(r.text().await.unwrap().contains("OFF"));
-    let r = c.get(&url).header("Origin", "https://evil.example").send().await.unwrap();
-    assert_eq!(r.status(), 200);
-    assert_eq!(r.headers()["access-control-allow-origin"], "*");
-    assert_eq!(hits.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn game_is_cors_open_to_any_origin() {
+    let e = setup("OFF").await;
+    let c = client();
+    let url = format!("{}/v1/game/{GAME}", e.relay);
+    for origin in [ORIGIN, "https://evil.example", "null"] {
+        let r = c.get(&url).header("Origin", origin).send().await.unwrap();
+        assert_eq!(r.status(), 200);
+        assert_eq!(r.headers()["access-control-allow-origin"], "*");
+        assert_eq!(r.headers()["access-control-expose-headers"], "etag");
+    }
+    assert_eq!(e.m.feeds(), [1, 0, 1]);
+}
+
+#[tokio::test]
+async fn any_failed_part_without_row_is_502_and_stores_nothing() {
+    for feed in ["pbp", "shifts", "all"] {
+        let e = setup("LIVE").await;
+        e.m.fail(feed);
+        assert_eq!(e.get().await.0, 502, "{feed}");
+        assert_eq!(e.rows(), 0, "{feed}");
+    }
+}
+
+#[tokio::test]
+async fn oversized_part_is_502_and_stores_nothing() {
+    let e = setup("OFF").await;
+    let url = format!("{}/v1/game/{OVERSIZED}", e.relay);
+    assert_eq!(fetch(url).await.unwrap().status(), 502);
+    assert_eq!(e.rows(), 0);
+}
+
+#[tokio::test]
+async fn pbp_of_another_game_is_502_and_stores_nothing() {
+    let e = setup("OFF").await;
+    let url = format!("{}/v1/game/{WRONG_ID}", e.relay);
+    assert_eq!(fetch(url).await.unwrap().status(), 502);
+    assert_eq!(e.rows(), 0);
+}
+
+#[tokio::test]
+async fn failed_part_with_row_serves_stored_row() {
+    for feed in ["pbp", "shifts", "all"] {
+        let e = setup("LIVE").await;
+        let first = e.get().await;
+        e.tick(15);
+        e.m.rev.store(1, Ordering::SeqCst);
+        e.m.fail(feed);
+        assert_eq!(e.get().await, first, "{feed}");
+        assert_eq!(e.m.feeds(), [2, 0, 2], "{feed}");
+    }
 }
 
 #[tokio::test]
 async fn concurrent_requests_share_one_upstream_fetch() {
-    let (relay, hits, _d) = setup("LIVE").await;
-    let url = format!("{relay}/v1/gamecenter/2026020224/play-by-play");
-    let reqs = (0..8).map(|_| fetch(url.clone()));
-    for r in futures_join(reqs).await {
-        assert_eq!(r.unwrap().status(), 200);
+    let e = setup("LIVE").await;
+    e.m.delay_ms.store(200, Ordering::SeqCst);
+    let reqs = (0..9).map(|_| {
+        let url = format!("{}/v1/game/{GAME}", e.relay);
+        tokio::spawn(async move { fetch(url).await.unwrap().status() })
+    });
+    for h in reqs.collect::<Vec<_>>() {
+        assert_eq!(h.await.unwrap(), 200);
     }
-    assert_eq!(hits.load(Ordering::SeqCst), 1);
-}
-
-async fn futures_join<F: std::future::Future + Send + 'static>(fs: impl Iterator<Item = F>) -> Vec<F::Output>
-where
-    F::Output: Send + 'static,
-{
-    let hs: Vec<_> = fs.map(tokio::spawn).collect();
-    let mut out = Vec::new();
-    for h in hs {
-        out.push(h.await.unwrap());
-    }
-    out
+    assert_eq!(e.m.feeds(), [1, 0, 1]);
 }
 
 #[tokio::test]
-async fn rejects_bad_ids_and_unknown_paths() {
-    let (relay, hits, _d) = setup("OFF").await;
-    for p in [
-        "/v1/gamecenter/12345/play-by-play",
-        "/v1/gamecenter/2026x20224/play-by-play",
-        "/v1/schedule/now",
+async fn unchanged_hash_skips_body_write() {
+    let e = setup("LIVE").await;
+    e.get().await;
+    e.sql(
+        "CREATE TABLE writes (n INTEGER);
+         CREATE TRIGGER body_write AFTER UPDATE OF hash ON games
+         BEGIN INSERT INTO writes VALUES (1); END;",
+    );
+    let writes = || -> i64 {
+        e.db()
+            .query_row("SELECT count(*) FROM writes", [], |r| r.get(0))
+            .unwrap()
+    };
+    e.tick(15);
+    e.get().await;
+    assert_eq!(e.m.feeds(), [2, 0, 2]);
+    assert_eq!(writes(), 0);
+    e.tick(14);
+    e.get().await;
+    assert_eq!(e.m.feeds(), [2, 0, 2], "fetched_at moved on unchanged");
+    e.m.rev.store(1, Ordering::SeqCst);
+    e.tick(1);
+    assert_eq!(e.json().await["pbp"]["rev"], 1);
+    assert_eq!(writes(), 1);
+}
+
+/// Each case: state, seconds since fetch, seconds since off, refetched?
+#[tokio::test]
+async fn refetch_gap_follows_state() {
+    let cases = [
+        ("FUT", 59, None, false),
+        ("FUT", 60, None, true),
+        ("PRE", 59, None, false),
+        ("PRE", 60, None, true),
+        ("LIVE", 14, None, false),
+        ("LIVE", 15, None, true),
+        ("CRIT", 14, None, false),
+        ("CRIT", 15, None, true),
+        ("FINAL", 599, Some(DAY), false),
+        ("FINAL", 600, Some(DAY), true),
+        ("OFF", 600, Some(7 * DAY - 601), true),
+        ("OFF", 600, Some(7 * DAY - 600), false),
+        ("OFF", 4 * 3600 - 1, Some(8 * DAY), false),
+        ("OFF", 4 * 3600, Some(8 * DAY), true),
+    ];
+    for (state, ago, off, refetched) in cases {
+        let e = setup(state).await;
+        e.get().await;
+        if let Some(off) = off {
+            e.sql(&format!("UPDATE games SET off_since = {}", T0 - off));
+        }
+        e.tick(ago);
+        assert_eq!(e.get().await.0, 200);
+        let n = if refetched { 2 } else { 1 };
+        assert_eq!(e.m.feeds(), [n, 0, n], "{state} {ago} {off:?}");
+    }
+}
+
+#[tokio::test]
+async fn off_since_is_set_on_first_close_and_kept() {
+    let e = setup("LIVE").await;
+    e.get().await;
+    assert_eq!(e.off_since(), None);
+    e.m.set_state("FINAL");
+    e.tick(15);
+    assert_eq!(e.json().await["state"], "FINAL");
+    assert_eq!(e.off_since(), Some(T0 as i64 + 15));
+    e.m.set_state("OFF");
+    e.tick(600);
+    assert_eq!(e.json().await["state"], "OFF");
+    assert_eq!(e.off_since(), Some(T0 as i64 + 15));
+}
+
+#[tokio::test]
+async fn unknown_game_state_without_row_is_502() {
+    let (logs, _g) = Logs::start();
+    let e = setup("SUSP").await;
+    assert_eq!(e.get().await.0, 502);
+    assert_eq!(e.rows(), 0);
+    let errs = logs.matching("unknown gameState");
+    assert_eq!(errs.len(), 1);
+    assert!(errs[0].contains("ERROR"));
+    assert!(errs[0].contains(&format!("game_id={GAME}")));
+    assert!(errs[0].contains("raw_state=\"SUSP\""));
+}
+
+#[tokio::test]
+async fn unknown_game_state_with_row_serves_row_and_logs() {
+    let (logs, _g) = Logs::start();
+    let e = setup("LIVE").await;
+    let first = e.get().await;
+    e.m.set_state("SUSP");
+    e.m.rev.store(1, Ordering::SeqCst);
+    e.tick(15);
+    assert_eq!(e.get().await, first);
+    assert_eq!(e.m.feeds(), [2, 0, 2]);
+    let errs = logs.matching("unknown gameState");
+    assert_eq!(errs.len(), 1);
+    assert!(errs[0].contains("ERROR"));
+    assert!(errs[0].contains(&format!("game_id={GAME}")));
+    assert!(errs[0].contains("raw_state=\"SUSP\""));
+}
+
+#[tokio::test]
+async fn busy_database_is_503_at_once_with_game_id_logged() {
+    let (logs, _g) = Logs::start();
+    let e = setup("LIVE").await;
+    e.get().await;
+    e.tick(15);
+    e.m.rev.store(1, Ordering::SeqCst);
+    let holder = e.db();
+    holder.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let t = Instant::now();
+    assert_eq!(e.get().await.0, 503);
+    assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
+    assert_eq!(e.m.feeds(), [2, 0, 2]);
+    let busy = logs.matching("database busy");
+    assert_eq!(busy.len(), 1, "no retry");
+    assert!(busy[0].contains("ERROR"));
+    assert!(busy[0].contains(&format!("game_id={GAME}")));
+    holder.execute_batch("COMMIT").unwrap();
+    assert_eq!(e.json().await["pbp"]["rev"], 1);
+}
+
+#[tokio::test]
+async fn stored_reads_proceed_while_a_writer_holds_the_db() {
+    let e = setup("OFF").await;
+    e.get().await;
+    let holder = e.db();
+    holder.execute_batch("BEGIN IMMEDIATE").unwrap();
+    assert_eq!(e.get().await.0, 200);
+    holder.execute_batch("COMMIT").unwrap();
+}
+
+#[tokio::test]
+async fn one_game_fetch_does_not_block_another_game() {
+    let e = setup("LIVE").await;
+    let url = |g: &str| format!("{}/v1/game/{g}", e.relay);
+    assert_eq!(fetch(url(OTHER_GAME)).await.unwrap().status(), 200);
+    e.m.delay_ms.store(1000, Ordering::SeqCst);
+    let slow = tokio::spawn(fetch(url(GAME)));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let t = Instant::now();
+    assert_eq!(fetch(url(OTHER_GAME)).await.unwrap().status(), 200);
+    assert!(
+        t.elapsed() < Duration::from_millis(500),
+        "{:?}",
+        t.elapsed()
+    );
+    assert!(!slow.is_finished());
+    assert_eq!(slow.await.unwrap().unwrap().status(), 200);
+}
+
+#[tokio::test]
+async fn concurrent_fetches_of_many_games_all_reach_the_db() {
+    let e = setup("LIVE").await;
+    let games: Vec<_> = (0..40)
+        .map(|i| {
+            let url = format!("{}/v1/game/20260201{i:02}", e.relay);
+            tokio::spawn(fetch(url))
+        })
+        .collect();
+    for g in games {
+        assert_eq!(g.await.unwrap().unwrap().status(), 200);
+    }
+    assert_eq!(e.rows(), 40);
+}
+
+#[tokio::test]
+async fn each_game_fetch_logs_one_info_line_with_game_id() {
+    let (logs, _g) = Logs::start();
+    let e = setup("LIVE").await;
+    for _ in 0..3 {
+        assert_eq!(e.get().await.0, 200);
+    }
+    let fetches = logs.matching("game fetch");
+    assert_eq!(fetches.len(), 1, "{fetches:?}");
+    assert!(fetches[0].contains("INFO"));
+    assert!(fetches[0].contains(&format!("game_id={GAME}")));
+    assert!(fetches[0].contains("outcome=\"changed\""));
+    e.tick(15);
+    e.get().await;
+    let fetches = logs.matching("game fetch");
+    assert_eq!(fetches.len(), 2);
+    assert!(fetches[1].contains("outcome=\"unchanged\""));
+}
+
+#[tokio::test]
+async fn bad_game_id_is_400_and_part_routes_are_gone() {
+    let e = setup("OFF").await;
+    for (p, code) in [
+        ("/v1/game/12345", 400),
+        ("/v1/game/2026x20224", 400),
+        ("/v1/game/2008020001", 400),
+        ("/v1/game/20260202240", 400),
+        ("/v1/gamecenter/2026020224/play-by-play", 404),
+        ("/v1/gamecenter/2026020224/boxscore", 404),
+        ("/v1/shiftcharts/2026020224", 404),
+        ("/v1/schedule/now", 404),
     ] {
-        assert_eq!(fetch(format!("{relay}{p}")).await.unwrap().status(), 404, "{p}");
+        let r = fetch(format!("{}{p}", e.relay)).await.unwrap();
+        assert_eq!(r.status(), code, "{p}");
     }
-    assert_eq!(hits.load(Ordering::SeqCst), 0);
-}
-
-#[tokio::test]
-async fn upstream_failure_without_cache_is_502() {
-    let (relay, _h, _d) = setup("OFF").await;
-    let r = fetch(format!("{relay}/v1/gamecenter/2026020224/boxscore")).await.unwrap();
-    assert_eq!(r.status(), 502);
+    assert_eq!(e.m.total(), 0);
 }
 
 #[tokio::test]
 async fn schedule_is_proxied_and_cached() {
-    let (relay, hits, _d) = setup("OFF").await;
+    let e = setup("OFF").await;
+    let (relay, m) = (&e.relay, &e.m);
     let c = client();
     let url = format!("{relay}/v1/schedule/2026-10-31");
     for _ in 0..2 {
@@ -157,75 +616,161 @@ async fn schedule_is_proxied_and_cached() {
         assert_eq!(r.headers()["access-control-allow-origin"], "*");
         assert!(r.text().await.unwrap().contains(r#""date":"2026-10-31""#));
     }
-    assert_eq!(hits.load(Ordering::SeqCst), 1);
+    assert_eq!(m.total(), 1);
+    assert_eq!(count(e.dir.path(), "schedules"), 1);
+    e.tick(20);
+    assert_eq!(c.get(&url).send().await.unwrap().status(), 200);
+    assert_eq!(m.total(), 2);
+    e.m.fail("schedule");
+    e.tick(20);
+    let r = c.get(&url).send().await.unwrap();
+    assert_eq!(r.status(), 200);
+    assert!(r.text().await.unwrap().contains(r#""date":"2026-10-31""#));
+    assert_only_db(e.dir.path());
 }
 
 #[tokio::test]
 async fn schedule_rejects_bad_dates() {
-    let (relay, hits, _d) = setup("OFF").await;
+    let Env {
+        relay, m, dir: _d, ..
+    } = setup("OFF").await;
     for d in [
-        "2026-1-31", "2026-13-01", "2026-02-29", "2026-04-31", "2026-00-10",
-        "2026-10-00", "20261031", "2026-10-31x", "2026/10/31", "..%2F..%2Fx", "+026-10-31",
+        "2026-1-31",
+        "2026-13-01",
+        "2026-02-29",
+        "2026-04-31",
+        "2026-00-10",
+        "2026-10-00",
+        "20261031",
+        "2026-10-31x",
+        "2026/10/31",
+        "..%2F..%2Fx",
+        "+026-10-31",
     ] {
         let r = fetch(format!("{relay}/v1/schedule/{d}")).await.unwrap();
         assert_eq!(r.status(), 404, "{d}");
     }
-    assert_eq!(fetch(format!("{relay}/v1/schedule/2028-02-29")).await.unwrap().status(), 200);
-    assert_eq!(hits.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        fetch(format!("{relay}/v1/schedule/2028-02-29"))
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+    assert_eq!(m.total(), 1);
 }
 
 #[tokio::test]
 async fn missing_or_wrong_app_header_is_403() {
-    let (relay, hits, _d) = setup("OFF").await;
-    let url = format!("{relay}/v1/gamecenter/2026020224/play-by-play");
+    let Env {
+        relay, m, dir: _d, ..
+    } = setup("OFF").await;
+    let url = format!("{relay}/v1/game/2026020224");
     let c = reqwest::Client::new();
-    assert_eq!(c.get(&url).header("Origin", "null").send().await.unwrap().status(), 403);
-    let r = c.get(&url).header(nhl_record_relay::APP_HEADER, "other").send().await.unwrap();
+    assert_eq!(
+        c.get(&url)
+            .header("Origin", "null")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        403
+    );
+    let r = c
+        .get(&url)
+        .header(nhl_record_relay::APP_HEADER, "other")
+        .send()
+        .await
+        .unwrap();
     assert_eq!(r.status(), 403);
-    assert_eq!(hits.load(Ordering::SeqCst), 0);
+    assert_eq!(m.total(), 0);
 }
 
 #[tokio::test]
 async fn file_origin_preflight_and_get_are_allowed() {
-    let (relay, _h, _d) = setup("OFF").await;
-    let url = format!("{relay}/v1/gamecenter/2026020224/play-by-play");
+    let Env {
+        relay,
+        m: _m,
+        dir: _d,
+        ..
+    } = setup("OFF").await;
+    let url = format!("{relay}/v1/game/2026020224");
     let r = reqwest::Client::new()
         .request(reqwest::Method::OPTIONS, &url)
         .header("Origin", "null")
         .header("Access-Control-Request-Method", "GET")
-        .header("Access-Control-Request-Headers", nhl_record_relay::APP_HEADER)
+        .header(
+            "Access-Control-Request-Headers",
+            nhl_record_relay::APP_HEADER,
+        )
         .send()
         .await
         .unwrap();
     assert!(r.status().is_success());
     assert_eq!(r.headers()["access-control-allow-origin"], "*");
     assert_eq!(r.headers()["access-control-max-age"], "86400");
-    let r = client().get(&url).header("Origin", "null").send().await.unwrap();
+    let r = client()
+        .get(&url)
+        .header("Origin", "null")
+        .send()
+        .await
+        .unwrap();
     assert_eq!(r.status(), 200);
     assert_eq!(r.headers()["access-control-allow-origin"], "*");
 }
 
 #[tokio::test]
 async fn index_is_served_without_app_header_and_reread_per_request() {
-    let (relay, _hits, d) = setup("OFF").await;
+    let Env {
+        relay,
+        m: _m,
+        dir: d,
+        ..
+    } = setup("OFF").await;
     let page = d.path().join("index.html");
-    assert_eq!(reqwest::get(format!("{relay}/")).await.unwrap().status(), 404);
+    assert_eq!(
+        reqwest::get(format!("{relay}/")).await.unwrap().status(),
+        404
+    );
     std::fs::write(&page, "<p>one</p>").unwrap();
     let r = reqwest::get(format!("{relay}/")).await.unwrap();
     assert_eq!(r.status(), 200);
-    assert!(r.headers()["content-type"].to_str().unwrap().starts_with("text/html"));
+    assert!(
+        r.headers()["content-type"]
+            .to_str()
+            .unwrap()
+            .starts_with("text/html")
+    );
     assert_eq!(r.text().await.unwrap(), "<p>one</p>");
     std::fs::write(&page, "<p>two</p>").unwrap();
-    assert_eq!(reqwest::get(format!("{relay}/")).await.unwrap().text().await.unwrap(), "<p>two</p>");
+    assert_eq!(
+        reqwest::get(format!("{relay}/"))
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap(),
+        "<p>two</p>"
+    );
     // The gate still covers the data routes.
-    let r = reqwest::get(format!("{relay}/v1/gamecenter/2024020001/play-by-play")).await.unwrap();
+    let r = reqwest::get(format!("{relay}/v1/game/2024020001"))
+        .await
+        .unwrap();
     assert_eq!(r.status(), 403);
 }
 
 #[tokio::test]
 async fn logo_is_ungated_cached_and_cors_enabled() {
-    let (relay, hits, d) = setup("OFF").await;
-    for name in ["TOR_dark.svg", "BOS_20082009-20222023_light.svg", "WSH_secondary_light.svg"] {
+    let Env {
+        relay, m, dir: d, ..
+    } = setup("OFF").await;
+    for name in [
+        "nhl/TOR_dark.svg",
+        "nhl/BOS_20082009-20222023_light.svg",
+        "nhl/WSH_secondary_light.svg",
+        "ntl/CAN_20242025-20242025_light.svg",
+        "exhib/MKN_light.svg",
+    ] {
         let r = reqwest::Client::new()
             .get(format!("{relay}/logo/{name}"))
             .header("origin", "null")
@@ -236,41 +781,63 @@ async fn logo_is_ungated_cached_and_cors_enabled() {
         assert_eq!(r.headers()["content-type"], "image/svg+xml");
         assert_eq!(r.headers()["content-security-policy"], "sandbox");
         assert_eq!(r.headers()["access-control-allow-origin"], "*");
-        assert_eq!(r.text().await.unwrap(), format!("<svg id=\"{name}\"/>"));
+        let file = name.rsplit('/').next().unwrap();
+        assert_eq!(r.text().await.unwrap(), format!("<svg id=\"{file}\"/>"));
     }
-    let again = reqwest::get(format!("{relay}/logo/TOR_dark.svg")).await.unwrap();
+    let again = reqwest::get(format!("{relay}/logo/nhl/TOR_dark.svg"))
+        .await
+        .unwrap();
     assert_eq!(again.status(), 200);
-    assert_eq!(hits.load(Ordering::SeqCst), 3);
-    assert!(d.path().join("logo_TOR_dark.svg").exists());
+    assert_eq!(m.total(), 5);
+    assert_eq!(count(d.path(), "logos"), 5);
+    assert_only_db(d.path());
 }
 
 #[tokio::test]
 async fn logo_rejects_bad_names_and_bad_upstream_bodies() {
-    let (relay, hits, d) = setup("OFF").await;
-    for name in ["tor_dark.svg", "TOR_dark.png", "TOR_blue.svg", "TORO_dark.svg",
-        "TOR_2008-2022_dark.svg", "..%2Fsecret_dark.svg", "TOR_dark.svg%3Fx"]
-    {
+    let Env {
+        relay, m, dir: d, ..
+    } = setup("OFF").await;
+    for name in [
+        "nhl/tor_dark.svg",
+        "nhl/TOR_dark.png",
+        "nhl/TOR_blue.svg",
+        "nhl/TORO_dark.svg",
+        "nhl/TOR_2008-2022_dark.svg",
+        "nhl/..%2Fsecret_dark.svg",
+        "nhl/TOR_dark.svg%3Fx",
+        "ahl/TOR_dark.svg",
+        "..%2Fnhl/TOR_dark.svg",
+        "TOR_dark.svg",
+    ] {
         let r = reqwest::get(format!("{relay}/logo/{name}")).await.unwrap();
         assert_eq!(r.status(), 404, "{name}");
     }
-    assert_eq!(hits.load(Ordering::SeqCst), 0);
-    for name in ["HTM_dark.svg", "BIG_dark.svg"] {
+    assert_eq!(m.total(), 0);
+    for name in ["nhl/HTM_dark.svg", "nhl/BIG_dark.svg"] {
         let r = reqwest::get(format!("{relay}/logo/{name}")).await.unwrap();
         assert_eq!(r.status(), 502, "{name}");
-        assert!(!d.path().join(format!("logo_{name}")).exists());
+        assert_eq!(count(d.path(), "logos"), 0);
+        assert_only_db(d.path());
     }
 }
 
 #[tokio::test]
 async fn rate_limit_is_per_client_ip() {
-    let (relay, _h, _d) = setup_with("OFF", |c| {
+    let Env {
+        relay,
+        m: _m,
+        dir: _d,
+        ..
+    } = setup_with("OFF", |c| {
         c.rate_burst = 3;
         c.rate_per_sec = 0.001;
     })
     .await;
-    let url = format!("{relay}/v1/gamecenter/2026020224/play-by-play");
+    let url = format!("{relay}/v1/game/2026020224");
     let c = client();
-    let get = |ip: &'static str| c.get(&url).header("CF-Connecting-IP", ip).send();
+    let get =
+        |ip: &'static str| c.get(&url).header("CF-Connecting-IP", ip).send();
     for _ in 0..3 {
         assert_eq!(get("203.0.113.1").await.unwrap().status(), 200);
     }
@@ -279,20 +846,34 @@ async fn rate_limit_is_per_client_ip() {
 }
 
 #[tokio::test]
-async fn oversized_upstream_body_is_502_and_not_cached() {
-    let (relay, _h, d) = setup("OFF").await;
-    let r = fetch(format!("{relay}/v1/gamecenter/2026029999/play-by-play")).await.unwrap();
-    assert_eq!(r.status(), 502);
-    assert!(!d.path().join("pbp_2026029999.json").exists());
-}
-
-#[tokio::test]
-async fn public_mode_drops_index() {
-    let (relay, _h, d) = setup_with("OFF", |c| c.public = true).await;
+async fn no_index_means_no_root_route() {
+    let Env {
+        relay,
+        m: _m,
+        dir: d,
+        ..
+    } = setup_with("OFF", |c| c.index = None).await;
     std::fs::write(d.path().join("index.html"), "<p>x</p>").unwrap();
-    assert_eq!(reqwest::get(format!("{relay}/")).await.unwrap().status(), 404);
-    let url = format!("{relay}/v1/gamecenter/2026020224/play-by-play");
-    assert_eq!(client().get(&url).header("Origin", "null").send().await.unwrap().status(), 200);
-    let r = client().get(&url).header("Origin", ORIGIN).send().await.unwrap();
+    assert_eq!(
+        reqwest::get(format!("{relay}/")).await.unwrap().status(),
+        404
+    );
+    let url = format!("{relay}/v1/game/2026020224");
+    assert_eq!(
+        client()
+            .get(&url)
+            .header("Origin", "null")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+    let r = client()
+        .get(&url)
+        .header("Origin", ORIGIN)
+        .send()
+        .await
+        .unwrap();
     assert_eq!(r.status(), 200);
 }

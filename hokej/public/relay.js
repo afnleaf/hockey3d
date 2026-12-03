@@ -11,10 +11,11 @@ export const RELAY_BASE = (() => {
         ?? (__RELAY_BASE__ || (served ? location.origin : "http://127.0.0.1:8790"));
 })();
 
-// NHL logo URLs carry a "?season=" suffix on some feeds; the file name alone
-// identifies the art, and the relay serves it with CORS for WebGL textures.
+// NHL logo URLs carry a "?season=" suffix on some feeds; folder (nhl, ntl,
+// exhib) plus file name identify the art, and the relay serves it with CORS
+// for WebGL textures.
 export function logoUrl(nhlUrl) {
     if (!nhlUrl) return nhlUrl;
-    const file = new URL(nhlUrl).pathname.split("/").pop();
-    return RELAY_BASE + "/logo/" + file;
+    const parts = new URL(nhlUrl).pathname.split("/");
+    return RELAY_BASE + "/logo/" + parts.at(-3) + "/" + parts.at(-1);
 }

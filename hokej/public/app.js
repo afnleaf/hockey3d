@@ -289,14 +289,9 @@ const FIRST_DAY = "2009-10-01";
         const seq = ++requestSeq;
         gameLoaded = true;
         try {
-            // shifts are optional: older seasons return no rows
-            const [pbp, shifts] = await Promise.all([
-                fetchJSON(`/v1/gamecenter/${id}/play-by-play`),
-                fetchJSON(`/v1/shiftcharts/${id}`)
-                    .then((json) => ({ json }), (e) => ({ error: e.message })),
-            ]);
+            const { pbp, shifts } = await fetchJSON(`/v1/game/${id}`);
             if (seq !== requestSeq) return;
-            loadGame(pbp, shifts.json ?? null, shifts.error ?? "");
+            loadGame(pbp, shifts, "");
             document.title = `${pbp.awayTeam.abbrev} @ ${pbp.homeTeam.abbrev} - hokej`;
             vizStatus.hidden = true;
             // the list returns to the game's own day when Back is pressed

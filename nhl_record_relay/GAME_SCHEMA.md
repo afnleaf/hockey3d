@@ -66,3 +66,5 @@ Goal rows (`typeCode` 505) also appear with `eventDescription`/`eventDetails` se
 ## Era notes
 
 2009-10 regular season has full events (2009020001: 275 plays). 2009 preseason has goals only, so it is excluded.
+
+APPEND HERE
