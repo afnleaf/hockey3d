@@ -8,7 +8,8 @@ import { loadEvents, applyVisibility, gameColors, pickEvent, setPinned }
     from "./events.js";
 import { renderer } from "./scene.js";
 import { setScoreboard, setGameState, legendSection, showPeek } from "./hud.js";
-import { initTimeline, setMarkers } from "./timeline.js";
+import { initTimeline, setMarkers, setTide } from "./timeline.js";
+import { tideSeries, advantageIntervals } from "./tide.js";
 import { initFilters, passesFilters, showVisibleCount, isShowAll }
     from "./filters.js";
 import { iconElement } from "./icons.js";
@@ -153,7 +154,11 @@ function renderRecent(t) {
         num.textContent = pl ? pl.number : "";
         const name = document.createElement("span");
         name.className = "what";
-        name.textContent = pl ? pl.name : "";
+        if (pl) {
+            name.textContent = `${pl.lastName} ${pl.firstName}`.trim();
+            name.dataset.short = pl.firstName
+                ? `${pl.lastName} ${pl.firstName[0]}.` : pl.lastName;
+        }
         row.title = [team?.abbrev, typeLabel(p), pl && `${pl.number} ${pl.name}`]
             .filter(Boolean).join(" ");
         row.append(when, sw, iconElement(p.type, "#fff", 14), what, num, name);
@@ -166,6 +171,13 @@ function renderRecent(t) {
         rows.push(none);
     }
     legendSection.replaceChildren(...rows);
+    // Width is only known after layout; a hidden list (phone) reports 0
+    // and keeps the full name for the peek clone to ellipsize.
+    for (const el of legendSection.querySelectorAll("[data-short]")) {
+        if (el.clientWidth && el.scrollWidth > el.clientWidth) {
+            el.textContent = el.dataset.short;
+        }
+    }
     // Peek only when playback reaches a newer event, not on seeks back.
     const newest = rows[0]?.title ? rows[0] : null;
     if (newest && t > lastPeekTime && newest.title !== lastPeekTitle
@@ -403,4 +415,6 @@ export function loadGame(pbp, shiftJson, shiftError) {
     initShifts(shifts, teams, game.roster, game.duration, message);
     initTimeline(game.duration, onTime);
     setMarkers(timelineMarkers(), game.periods);
+    setTide(tideSeries(game), advantageIntervals(game),
+        teams.map((t) => t.color));
 }

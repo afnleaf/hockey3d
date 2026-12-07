@@ -15,14 +15,18 @@ export function iconSvg(type, color = "currentColor", px = 24) {
         + ` stroke-linejoin="round">${G[type] ?? FALLBACK}</svg>`;
 }
 
+// --icon-px on an ancestor overrides px, so a stylesheet can resize the
+// icons per layout without touching every caller.
 export function iconElement(type, color, px = 16) {
     const span = document.createElement("span");
+    const size = `var(--icon-px, ${px}px)`;
     // Dark disc keeps the white glyph legible over white ice.
-    span.style.cssText = `display:inline-flex;width:${px + 6}px;`
-        + `height:${px + 6}px;flex:none;align-items:center;`
+    span.style.cssText = `display:inline-flex;width:calc(${size} + 6px);`
+        + `height:calc(${size} + 6px);flex:none;align-items:center;`
         + "justify-content:center;border-radius:50%;"
         + "background:rgba(12,18,26,0.72)";
     span.innerHTML = iconSvg(type, color, px);
+    span.firstChild.style.cssText = `width:${size};height:${size}`;
     return span;
 }
 

@@ -8,6 +8,7 @@
 - [] heats maps, as data comes in over the timeline
 - [] sounds per event
 - [] 3d engine change out of three.js prototype (raylib?)
+- [] 
 
 ## UX
 - [x] make sure team colors are sufficiently different for each matchup
@@ -17,12 +18,17 @@
 - [] full diagetic
     - box view paper work notes menu/game picker
     - jumbotron scoreboard ui timeline, etc?
+- [] fix date pos, fix player name in event list
+- [] loading game spinner
+- [] figure out overall more cohesive philosophy to *Clear Design*
 
 ## Infra
 - [] nhl edge 2.0 api relay
 - [] probably move to a cloudflare worker
 - [] decide what this relay is allowed to do
 - [] convert nhl api to our data format and db? (serialized json -> real data)
+- [] pre commit hooks
+- [] deploy index of the app automatically
 
 ## Stats
 - [] study other hockey statistics websites

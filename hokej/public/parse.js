@@ -88,6 +88,7 @@ export function parseGame(pbp) {
                 teamId: d.eventOwnerTeamId ?? 0,
                 details: d,
                 drawable: hasCoords(p),
+                situationCode: p.situationCode ?? null,
                 homeDefending: p.homeTeamDefendingSide ?? null,
             };
         });
@@ -97,6 +98,7 @@ export function parseGame(pbp) {
     const roster = new Map((pbp.rosterSpots || []).map((r) => [r.playerId, {
         teamId: r.teamId,
         name: `${r.firstName?.default ?? ""} ${r.lastName?.default ?? ""}`.trim(),
+        firstName: r.firstName?.default ?? "",
         lastName: r.lastName?.default ?? "",
         number: r.sweaterNumber,
         position: r.positionCode,

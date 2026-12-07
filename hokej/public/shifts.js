@@ -27,6 +27,9 @@ style.textContent = `
   #shifts .sh-strip .clk { margin-left: auto; }
   #shifts .sh-strip .first::after { content: " \\25B4"; }
   #shifts.open .sh-strip .first::after { content: " \\25BE"; }
+  @media (min-width: 600px) {
+    #shifts tr.hd td { font-size: 12px; }
+  }
 `;
 document.head.appendChild(style);
 

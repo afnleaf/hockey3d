@@ -63,36 +63,38 @@ style.textContent = `
   #scoreboard {
     position: absolute; top: var(--hud-gap); left: 50%;
     transform: translateX(-50%); display: grid;
-    grid-template-columns: 56px 60px 44px 150px 44px 60px 56px;
-    align-items: center; justify-items: center; column-gap: 10px;
+    grid-template-columns: 56px minmax(52px, auto) minmax(36px, auto)
+      minmax(150px, max-content) minmax(36px, auto) minmax(52px, auto) 56px;
+    align-items: center; justify-items: center; column-gap: 6px;
     font-weight: 700; white-space: nowrap; cursor: default;
   }
   #scoreboard .logo { width: 56px; height: 56px; object-fit: contain; }
   #scoreboard .abbrev { font-size: 22px; letter-spacing: 0.5px;
-    padding-bottom: 2px; border-bottom: 4px solid transparent; }
+    /* Transparent top mirrors the colour bar so the letters centre on the row. */
+    padding: 2px 0; border-top: 4px solid transparent;
+    border-bottom: 4px solid transparent; }
   #scoreboard .score { font: 700 30px var(--hud-mono);
     font-variant-numeric: tabular-nums; text-align: center; }
-  #scoreboard .status { text-align: center; font-size: 15px; line-height: 1.1;
+  #scoreboard .status { text-align: center; font-size: 17px; line-height: 1.1;
     font-variant-numeric: tabular-nums; }
-  #scoreboard .sub { font-size: 11px; font-weight: 500; color: var(--hud-dim);
+  #scoreboard .sub { font-size: 13px; font-weight: 500; color: var(--hud-dim);
     margin-top: 2px; }
   #scoreboard .sog { display: grid; grid-template-columns: 3ch auto 3ch;
-    column-gap: 4px; justify-content: center; }
+    column-gap: 4px; justify-content: center; font-size: 15px;
+    font-weight: 700; color: var(--hud-fg); }
   #scoreboard .sog .a { text-align: right; }
   #scoreboard .sog .h { text-align: left; }
-  #scoreboard .team { display: flex; flex-direction: column; align-items: center; }
-  #scoreboard .pp { display: block; height: 14px; line-height: 14px;
+  #scoreboard .team { position: relative; display: flex; flex-direction: column;
+    align-items: center; }
+  /* Out of flow so the abbreviation centres on the logo and score row. */
+  #scoreboard .pp { position: absolute; top: 100%; left: 50%; transform: translateX(-50%);
+    height: 14px; line-height: 14px;
     margin-top: 3px; font-size: 10px; font-weight: 700; color: #fff; }
 
   #hud-icons {
     position: absolute; top: var(--hud-gap); left: var(--hud-gap);
     display: flex; gap: 6px; pointer-events: auto;
   }
-  #game-info {
-    position: absolute; top: calc(var(--hud-gap) + 42px); left: var(--hud-gap);
-    font-size: 11px; color: var(--hud-dim);
-  }
-
   .hud-popover {
     position: absolute; top: calc(var(--hud-gap) + 42px); left: var(--hud-gap);
     z-index: 1; padding: 10px 12px; max-width: calc(100% - 2 * var(--hud-gap));
@@ -136,11 +138,13 @@ style.textContent = `
     text-overflow: ellipsis; }
   #shifts {
     position: fixed; right: var(--hud-gap); top: max(calc(20% - 9em), 64px); width: 300px;
-    max-height: calc(100% - 190px); overflow: auto;
+    max-height: calc(100% - max(calc(20% - 9em), 64px)
+      - var(--hud-bottom-h, 150px) - 2 * var(--hud-gap));
   }
   #shifts .sh-strip { display: none; }
   #event-key {
-    position: fixed; left: var(--hud-gap); bottom: 160px;
+    position: fixed; left: var(--hud-gap);
+    bottom: calc(var(--hud-bottom-h, 150px) + 2 * var(--hud-gap));
     display: flex; flex-direction: column; gap: 3px; font-size: 12px;
   }
   #event-key .key-row { display: flex; align-items: center; gap: 6px;
@@ -151,6 +155,15 @@ style.textContent = `
   @media (min-width: ${NARROW}px) {
     #hud-container.hide-events #legend, #hud-container.hide-shifts #shifts,
     #hud-container.hide-key #event-key { display: none; }
+    #hud-bottom { bottom: calc(var(--hud-gap) - 16px); }
+    #shifts { font-size: 14px; }
+    #legend, #event-key { --icon-px: 20px; }
+    #legend .row { grid-template-columns: 40px 26px 26px 96px 2ch minmax(0, 1fr);
+      gap: 4px; padding: 0; margin-bottom: 1px; }
+    #legend { font-size: 14px; }
+    #legend .row:first-child { font-size: 16px; }
+    #legend .ev-logo { width: 26px; height: 26px; margin: 0; }
+    #event-key { font-size: 13px; }
   }
   #hud-sheets .sheet-btn { display: flex; align-items: center;
     justify-content: center; }
@@ -288,6 +301,8 @@ sheetIcons.append(icons.querySelector("#key-sheet"),
 
 const gameInfo = document.createElement("div");
 gameInfo.id = "game-info";
+gameInfo.className = "sub";
+scoreboard.querySelector(".status").append(gameInfo);
 
 const statsToggle = icons.querySelector("#stats-toggle");
 function setStatsShown(shown) {
@@ -368,11 +383,16 @@ shiftsSection.className = "hud-el";
 bottom.append(keySection, legendSection, shiftsSection);
 // timeline.js appends its bar last
 export const bottomSlot = bottom;
+// Desktop key and shifts are fixed, so they track the timeline's live height
+// instead of a constant that breaks whenever the bar changes size.
+new ResizeObserver(() => {
+    hudContainer.style.setProperty("--hud-bottom-h", `${bottom.offsetHeight}px`);
+}).observe(bottom);
 
 const peek = document.createElement("div");
 peek.id = "ev-peek";
 
-hudContainer.append(scoreboard, icons, sheetIcons, gameInfo, filterPanel, cameraPanel,
+hudContainer.append(scoreboard, icons, sheetIcons, filterPanel, cameraPanel,
     peek, bottom);
 document.body.appendChild(hudContainer);
 

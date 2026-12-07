@@ -17,6 +17,9 @@ const toSlider = (s) => Math.round(Math.log(s / MIN_SPEED) / LOG_SPAN
     * SLIDER_STEPS);
 
 const ICON_PX = 16;
+const ICON_PX_DESKTOP = 24;
+const desktop = matchMedia("(min-width: 600px)");
+const iconPx = () => desktop.matches ? ICON_PX_DESKTOP : ICON_PX;
 // Gap between period bars, in px.
 const PERIOD_GAP = 6;
 
@@ -33,33 +36,43 @@ style.textContent = `
   #timeline-speed-label { min-width: 4ch; cursor: text; }
   #timeline .tl-hint { font-weight: 400; font-size: 12px; }
   #timeline .tl-time { margin-left: auto; font-variant-numeric: tabular-nums; }
-  #timeline-track { position: relative; height: 56px; margin: 2px 8px 0;
+  #timeline-track { position: relative; height: 112px; margin: 2px 8px 0;
     cursor: pointer; touch-action: none; }
   #timeline-track > * { position: absolute; }
-  #timeline-track .per { top: 24px; height: 4px; border-radius: 2px;
+  #timeline-tide { inset: 0; width: 100%; height: 100%;
+    pointer-events: none; }
+  #timeline-track .per { top: 52px; height: 4px; border-radius: 2px;
     background: rgba(255, 255, 255, 0.45); box-shadow: 0 0 3px #000; }
-  #timeline-track .done { top: 24px; left: 0; height: 4px; border-radius: 2px;
+  #timeline-track .done { top: 52px; left: 0; height: 4px; border-radius: 2px;
     background: #fff; pointer-events: none; }
-  #timeline-track .lbl { top: 42px; font-size: 10px; font-weight: 500;
+  #timeline-track .lbl { top: 88px; font-size: 10px; font-weight: 500;
+    color: #fff; text-shadow: 0 0 3px #000, 0 0 2px #000;
     pointer-events: none; }
   #timeline-track .tk { width: 2px; margin-left: -1px; height: 9px;
     box-shadow: 0 0 2px #000; }
-  #timeline-track .tk.a { top: 14px; }
-  #timeline-track .tk.h { top: 29px; }
-  #timeline-track .tk.n { top: 14px; height: 24px; opacity: 0.5; }
+  #timeline-track .tk.a { top: 42px; }
+  #timeline-track .tk.h { top: 57px; }
+  #timeline-track .tk.n { top: 42px; height: 24px; opacity: 0.5; }
   #timeline-track .mj { width: ${ICON_PX}px; height: ${ICON_PX}px;
     margin-left: -${ICON_PX / 2}px; border-radius: 50%; display: flex;
     align-items: center; justify-content: center; z-index: 2;
-    box-shadow: 0 0 0 1.5px #fff, 0 0 4px #000; }
-  #timeline-track .mj.a { top: -3px; }
-  #timeline-track .mj.h, #timeline-track .mj.n { top: 39px; }
+    box-shadow: 0 0 0 2px #fff, 0 0 4px #000; }
+  #timeline-track .mj.a { top: 24px; }
+  #timeline-track .mj.h, #timeline-track .mj.n { top: 67px; }
   #timeline-track .badge { position: absolute; top: -7px; right: -8px;
     font-size: 9px; line-height: 11px; min-width: 11px; padding: 0 2px;
     border-radius: 6px; text-align: center; background: #fff; color: #000;
     font-weight: 700; text-shadow: none; }
-  #timeline-track .head { top: 15px; width: 3px; height: 22px;
+  #timeline-track .head { top: 43px; width: 3px; height: 22px;
     margin-left: -1.5px; background: #ff0; box-shadow: 0 0 4px #000;
     pointer-events: none; z-index: 3; }
+  @media (min-width: 600px) {
+    #timeline-track .mj { width: ${ICON_PX_DESKTOP}px;
+      height: ${ICON_PX_DESKTOP}px; margin-left: -${ICON_PX_DESKTOP / 2}px; }
+    #timeline-track .mj.a { top: 20px; }
+    #timeline-track .mj.h, #timeline-track .mj.n { top: 63px; }
+    #timeline-track .lbl { top: 86px; font-size: 13px; font-weight: 700; }
+  }
   @media (max-width: 599px) {
     #timeline .tl-hint { display: none; }
     #timeline .tl-row { font-size: 12px; }
@@ -85,7 +98,7 @@ bar.innerHTML = `
       &middot; double-click fly in</span>
     <span class="tl-time"></span>
   </div>
-  <div id="timeline-track"></div>`;
+  <div id="timeline-track" title="Shot pressure: shots per 60 minutes. Darker means one side had more skaters."></div>`;
 bottomSlot.appendChild(bar);
 
 const playBtn = bar.querySelector("#timeline-play");
@@ -97,6 +110,13 @@ const done = document.createElement("div");
 done.className = "done";
 const head = document.createElement("div");
 head.className = "head";
+// Shot pressure behind the markers: away above the bar, home below.
+const tideSvg = document.createElementNS("http://www.w3.org/2000/svg",
+    "svg");
+tideSvg.id = "timeline-tide";
+let tide = [];
+let advantage = [];
+let tideColors = ["#888", "#888"];
 let speed = DEFAULT_SPEED;
 
 const roundSpeed = (s) => s < 10 ? Math.round(s * 10) / 10 : Math.round(s);
@@ -249,6 +269,71 @@ export function setMarkers(items, gamePeriods = []) {
 
 const sideClass = (s) => s === 0 ? "a" : s === 1 ? "h" : "n";
 
+// Shot pressure: the bar's midline plus the slope that puts 110 shots per 60
+// (twice league average) 38px from it, inside the 112px track.
+const SVG_NS = "http://www.w3.org/2000/svg";
+const TIDE_CENTER = 54;
+const TIDE_SCALE = 38 / 110;
+
+// series: [{ start, length, step, away: Float32Array, home: Float32Array }]
+// in shots per 60, from tide.js. spans: [{ start, end, side }] where skater
+// counts differ. colors: [away, home].
+export function setTide(series, spans, colors) {
+    tide = series;
+    advantage = spans;
+    tideColors = colors;
+    layoutTide();
+}
+
+function layoutTide() {
+    const width = track.clientWidth;
+    const height = track.clientHeight || 112;
+    if (!width) return;
+    tideSvg.setAttribute("viewBox", `0 0 ${width} ${height}`);
+    const xAt = (t) => duration ? t / duration * width : 0;
+    const els = [];
+    // 110 shots per 60 sits within the band, so this straight scale keeps
+    // every chart on the same axis.
+    const yAt = (side, v) => TIDE_CENTER + (side === 0 ? -1 : 1)
+        * Math.min(v, 150) * TIDE_SCALE;
+    const areaPath = (side, include) => {
+        let d = "";
+        for (const p of tide) {
+            const v = side === 0 ? p.away : p.home;
+            const pts = [];
+            for (let i = 0; i < v.length; i++) {
+                const t = p.start + i * p.step;
+                if (include && !include(t)) continue;
+                pts.push([xAt(t), yAt(side, v[i])]);
+            }
+            if (!pts.length) continue;
+            d += `M${pts[0][0].toFixed(1)} ${TIDE_CENTER}`;
+            for (const [x, y] of pts) d += `L${x.toFixed(1)} ${y.toFixed(1)}`;
+            d += `L${pts.at(-1)[0].toFixed(1)} ${TIDE_CENTER}Z`;
+        }
+        return d;
+    };
+    for (const side of [0, 1]) {
+        const area = document.createElementNS(SVG_NS, "path");
+        area.setAttribute("d", areaPath(side));
+        area.setAttribute("fill", tideColors[side]);
+        area.setAttribute("fill-opacity", "0.72");
+        els.push(area);
+    }
+    // Darker where one side has more skaters, from penalties or a pulled
+    // goalie. A second area over the same curve keeps the shading inside it.
+    for (const side of [0, 1]) {
+        const spans = advantage.filter((s) => s.side === side);
+        if (!spans.length) continue;
+        const shade = document.createElementNS(SVG_NS, "path");
+        shade.setAttribute("d", areaPath(side,
+            (t) => spans.some((s) => s.start <= t && t < s.end)));
+        shade.setAttribute("fill", "rgba(0,0,0,0.2)");
+        els.push(shade);
+    }
+    tideSvg.replaceChildren(...els);
+}
+
 function clusterMajors(width) {
     const majors = markerItems.filter((m) => m.major)
         .sort((a, b) => a.t - b.t);
@@ -259,7 +344,7 @@ function clusterMajors(width) {
         if (!rows.has(row)) rows.set(row, []);
         const clusters = rows.get(row);
         const last = clusters.at(-1);
-        if (last && x - last.x < ICON_PX + 2) last.items.push(m);
+        if (last && x - last.x < iconPx() + 2) last.items.push(m);
         else clusters.push({ x, row, items: [m] });
     }
     return [...rows.values()].flat();
@@ -311,6 +396,7 @@ function attachTip(el, items) {
 
 function layoutMarkers() {
     const width = track.clientWidth;
+    const trackLeft = track.getBoundingClientRect().left;
     const els = [];
     periods.forEach((p, i) => {
         // Zero-length shootout slot still gets a label but no bar.
@@ -345,9 +431,11 @@ function layoutMarkers() {
         el.className = `mj ${c.row}`;
         el.dataset.type = first.type;
         attachTip(el, c.items);
-        el.style.left = `${width ? c.x / width * 100 : 0}%`;
+        // Snap the centre to a screen pixel: at a fractional position the
+        // ring renders thicker on one side and the glyph looks off-centre.
+        el.style.left = `${Math.round(trackLeft + c.x) - trackLeft}px`;
         el.style.background = first.color;
-        el.innerHTML = iconSvg(first.type, "#fff", ICON_PX - 4);
+        el.innerHTML = iconSvg(first.type, "#fff", iconPx() - 4);
         if (c.items.length > 1) {
             const badge = document.createElement("span");
             badge.className = "badge";
@@ -359,7 +447,8 @@ function layoutMarkers() {
     }
     els.push(head);
     hideTip();
-    track.replaceChildren(...els);
+    track.replaceChildren(tideSvg, ...els);
+    layoutTide();
 }
 
 new ResizeObserver(layoutMarkers).observe(track);
