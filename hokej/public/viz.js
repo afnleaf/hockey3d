@@ -7,7 +7,7 @@ import { logoUrl } from "./relay.js";
 import { loadEvents, applyVisibility, gameColors, pickEvent, setPinned }
     from "./events.js";
 import { renderer } from "./scene.js";
-import { setScoreboard, setGameState, legendSection, showPeek } from "./hud.js";
+import { setScoreboard, setGameState, legendSection, showPeek, refreshPeek } from "./hud.js";
 import { initTimeline, setMarkers, setTide } from "./timeline.js";
 import { tideSeries, advantageIntervals } from "./tide.js";
 import { initFilters, passesFilters, showVisibleCount, isShowAll }
@@ -161,7 +161,7 @@ function renderRecent(t) {
         }
         row.title = [team?.abbrev, typeLabel(p), pl && `${pl.number} ${pl.name}`]
             .filter(Boolean).join(" ");
-        row.append(when, sw, iconElement(p.type, "#fff", 14), what, num, name);
+        row.append(when, sw, iconElement(p.type, "#fff", 14, team?.color), what, num, name);
         rows.push(row);
     }
     if (!rows.length) {
@@ -182,6 +182,7 @@ function renderRecent(t) {
     const newest = rows[0]?.title ? rows[0] : null;
     if (newest && t > lastPeekTime && newest.title !== lastPeekTitle
         && t - lastPeekTime < 30) showPeek(newest.cloneNode(true));
+    else if (newest?.title !== lastPeekTitle) refreshPeek(newest?.cloneNode(true));
     lastPeekTime = t;
     lastPeekTitle = newest?.title;
 }

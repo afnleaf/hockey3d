@@ -1,7 +1,7 @@
 // Scrubber with play/pause and speed. Time is timeline seconds from
 // parse.js (period start + time in period).
 import { onFrame } from "./scene.js";
-import { bottomSlot } from "./hud.js";
+import { bottomSlot, DESK_QUERY, PHONE_QUERY } from "./hud.js";
 import { iconSvg } from "./icons.js";
 import { secondsToMmss } from "./parse.js";
 
@@ -18,8 +18,15 @@ const toSlider = (s) => Math.round(Math.log(s / MIN_SPEED) / LOG_SPAN
 
 const ICON_PX = 16;
 const ICON_PX_DESKTOP = 24;
-const desktop = matchMedia("(min-width: 600px)");
+const desktop = matchMedia(DESK_QUERY);
 const iconPx = () => desktop.matches ? ICON_PX_DESKTOP : ICON_PX;
+// Top of the away marker row; the controls row may not come lower.
+const AWAY_TOP = 24;
+const AWAY_TOP_DESKTOP = 20;
+// Count badges sit this far above a marker's top edge.
+const BADGE_RISE = 7;
+// How far the controls row may come down over the pressure chart's peak.
+const CHART_OVERLAP = 8;
 // Gap between period bars, in px.
 const PERIOD_GAP = 6;
 
@@ -28,24 +35,24 @@ const style = document.createElement("style");
 const PLAY_SVG = '<svg viewBox="0 0 12 12"><path d="M2.5 1 L11 6 L2.5 11 Z"/></svg>';
 const PAUSE_SVG = '<svg viewBox="0 0 12 12"><path d="M2 1h3v10H2zM7 1h3v10H7z"/></svg>';
 style.textContent = `
+  #timeline { padding: 6px 0 0; }
   #timeline .tl-row { display: flex; align-items: center; gap: 10px;
-    font-weight: 700; }
+    font-weight: 700; position: relative; z-index: 4; }
   #timeline-play { width: 30px; height: 30px; padding: 0; }
   #timeline-play svg { display: block; width: 18px; height: 18px; fill: currentColor; }
   #timeline-speed { width: 70px; margin: 0; accent-color: #fff; }
   #timeline-speed-label { min-width: 4ch; cursor: text; }
-  #timeline .tl-hint { font-weight: 400; font-size: 12px; }
   #timeline .tl-time { margin-left: auto; font-variant-numeric: tabular-nums; }
-  #timeline-track { position: relative; height: 112px; margin: 2px 8px 0;
+  #timeline-track { position: relative; height: 98px; margin: 2px 0 0;
     cursor: pointer; touch-action: none; }
   #timeline-track > * { position: absolute; }
-  #timeline-tide { inset: 0; width: 100%; height: 100%;
+  #timeline-tide { inset: 0; width: 100%; height: 100%; overflow: visible;
     pointer-events: none; }
   #timeline-track .per { top: 52px; height: 4px; border-radius: 2px;
     background: rgba(255, 255, 255, 0.45); box-shadow: 0 0 3px #000; }
   #timeline-track .done { top: 52px; left: 0; height: 4px; border-radius: 2px;
     background: #fff; pointer-events: none; }
-  #timeline-track .lbl { top: 88px; font-size: 10px; font-weight: 500;
+  #timeline-track .lbl { bottom: 2px; line-height: 1; font-size: 10px; font-weight: 500;
     color: #fff; text-shadow: 0 0 3px #000, 0 0 2px #000;
     pointer-events: none; }
   #timeline-track .tk { width: 2px; margin-left: -1px; height: 9px;
@@ -57,24 +64,24 @@ style.textContent = `
     margin-left: -${ICON_PX / 2}px; border-radius: 50%; display: flex;
     align-items: center; justify-content: center; z-index: 2;
     box-shadow: 0 0 0 2px #fff, 0 0 4px #000; }
-  #timeline-track .mj.a { top: 24px; }
+  #timeline-track .mj.a { top: ${AWAY_TOP}px; }
   #timeline-track .mj.h, #timeline-track .mj.n { top: 67px; }
-  #timeline-track .badge { position: absolute; top: -7px; right: -8px;
+  #timeline-track .badge { position: absolute; top: -${BADGE_RISE}px; right: -8px;
     font-size: 9px; line-height: 11px; min-width: 11px; padding: 0 2px;
     border-radius: 6px; text-align: center; background: #fff; color: #000;
     font-weight: 700; text-shadow: none; }
   #timeline-track .head { top: 43px; width: 3px; height: 22px;
     margin-left: -1.5px; background: #ff0; box-shadow: 0 0 4px #000;
     pointer-events: none; z-index: 3; }
-  @media (min-width: 600px) {
+  @media ${DESK_QUERY} {
+    #timeline-track { height: 100px; }
     #timeline-track .mj { width: ${ICON_PX_DESKTOP}px;
       height: ${ICON_PX_DESKTOP}px; margin-left: -${ICON_PX_DESKTOP / 2}px; }
-    #timeline-track .mj.a { top: 20px; }
+    #timeline-track .mj.a { top: ${AWAY_TOP_DESKTOP}px; }
     #timeline-track .mj.h, #timeline-track .mj.n { top: 63px; }
-    #timeline-track .lbl { top: 86px; font-size: 13px; font-weight: 700; }
+    #timeline-track .lbl { font-size: 13px; font-weight: 700; }
   }
-  @media (max-width: 599px) {
-    #timeline .tl-hint { display: none; }
+  @media ${PHONE_QUERY} {
     #timeline .tl-row { font-size: 12px; }
   }
 `;
@@ -92,10 +99,6 @@ bar.innerHTML = `
       value="${toSlider(DEFAULT_SPEED)}">
     <span id="timeline-speed-label" class="hud-num"
       title="Click to type a speed (&lt; &gt; step)">${DEFAULT_SPEED}x</span>
-    <span class="tl-hint hud-dim">space play &middot; &larr;/&rarr; 5s
-      &middot; j/l 10s &middot; &lt; &gt; speed &middot; 1-8 camera
-      &middot; drag rotate &middot; right-drag pan &middot; wheel zoom
-      &middot; double-click fly in</span>
     <span class="tl-time"></span>
   </div>
   <div id="timeline-track" title="Shot pressure: shots per 60 minutes. Darker means one side had more skaters."></div>`;
@@ -270,7 +273,8 @@ export function setMarkers(items, gamePeriods = []) {
 const sideClass = (s) => s === 0 ? "a" : s === 1 ? "h" : "n";
 
 // Shot pressure: the bar's midline plus the slope that puts 110 shots per 60
-// (twice league average) 38px from it, inside the 112px track.
+// (twice league average) 38px from it. The 150 cap reaches below the track,
+// so the SVG does not clip.
 const SVG_NS = "http://www.w3.org/2000/svg";
 const TIDE_CENTER = 54;
 const TIDE_SCALE = 38 / 110;
@@ -287,7 +291,7 @@ export function setTide(series, spans, colors) {
 
 function layoutTide() {
     const width = track.clientWidth;
-    const height = track.clientHeight || 112;
+    const height = track.clientHeight;
     if (!width) return;
     tideSvg.setAttribute("viewBox", `0 0 ${width} ${height}`);
     const xAt = (t) => duration ? t / duration * width : 0;
@@ -332,6 +336,14 @@ function layoutTide() {
         els.push(shade);
     }
     tideSvg.replaceChildren(...els);
+    // The track's top is empty down to the tallest away curve or the away
+    // markers; the controls row covers that space plus CHART_OVERLAP of the
+    // curve's peak.
+    let peak = 0;
+    for (const p of tide) for (const v of p.away) peak = Math.max(peak, v);
+    const awayTop = (desktop.matches ? AWAY_TOP_DESKTOP : AWAY_TOP) - BADGE_RISE;
+    const empty = Math.max(0, Math.min(yAt(0, peak) + CHART_OVERLAP, awayTop));
+    track.style.marginTop = `${2 - Math.floor(empty)}px`;
 }
 
 function clusterMajors(width) {

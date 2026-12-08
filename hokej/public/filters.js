@@ -1,6 +1,6 @@
 // Event type and team checkboxes plus the show-all toggle, rendered into
 // the HUD filter popover.
-import { filterPanel, keySection } from "./hud.js";
+import { eventKeySection, filterPanel } from "./hud.js";
 import { iconElement } from "./icons.js";
 
 // display order; types not listed here are appended as found
@@ -79,7 +79,7 @@ export function initFilters(events, teams, onChange) {
     });
     all.id = "show-all";
     filterPanel.replaceChildren(title, count, typeGrid, teamRow, all);
-    keySection.replaceChildren(...types.map((t) => {
+    eventKeySection.replaceChildren(...types.map((t) => {
         const row = document.createElement("div");
         row.className = "key-row";
         row.append(iconElement(t, "#fff", 14), t.replace(/-/g, " "));

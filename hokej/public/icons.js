@@ -16,15 +16,33 @@ export function iconSvg(type, color = "currentColor", px = 24) {
 }
 
 // --icon-px on an ancestor overrides px, so a stylesheet can resize the
-// icons per layout without touching every caller.
-export function iconElement(type, color, px = 16) {
+// icons per layout without touching every caller. A team colour gives the
+// same white-rimmed disc the rink sprites and timeline markers use.
+export function iconElement(type, color, px = 16, teamColor = null) {
     const span = document.createElement("span");
     const size = `var(--icon-px, ${px}px)`;
-    // Dark disc keeps the white glyph legible over white ice.
     span.style.cssText = `display:inline-flex;width:calc(${size} + 6px);`
         + `height:calc(${size} + 6px);flex:none;align-items:center;`
         + "justify-content:center;border-radius:50%;"
-        + "background:rgba(12,18,26,0.72)";
+        + (teamColor ? "" : "background:rgba(12,18,26,0.72)");
+    if (teamColor) {
+        // Disc, rim and glyph in one SVG rasterise together; a CSS ring on a
+        // separate glyph drifts off-centre at fractional page offsets.
+        const unit = 96 / px;
+        const pad = 3 * unit;
+        const box = 96 + 2 * pad;
+        const rim = 1.5 * unit;
+        span.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg"`
+            + ` viewBox="${-pad} ${-pad} ${box} ${box}">`
+            + `<circle cx="48" cy="48" r="${box / 2 - rim / 2}" fill="${teamColor}"`
+            + ` stroke="#fff" stroke-width="${rim}"/>`
+            + `<g fill="none" stroke="${color}" color="${color}" stroke-width="8"`
+            + ` stroke-linecap="round" stroke-linejoin="round">`
+            + `${G[type] ?? FALLBACK}</g></svg>`;
+        span.firstChild.style.cssText = "width:100%;height:100%";
+        return span;
+    }
+    // Dark disc keeps the white glyph legible over white ice.
     span.innerHTML = iconSvg(type, color, px);
     span.firstChild.style.cssText = `width:${size};height:${size}`;
     return span;

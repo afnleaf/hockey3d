@@ -1,7 +1,7 @@
 // On-ice players per team at the scrub time, from shiftcharts. Desktop
 // shows a table; a phone shows a one-line strip per team that taps open
 // into the same table.
-import { shiftsSection as panel } from "./hud.js";
+import { DESK_QUERY, shiftsSection as panel } from "./hud.js";
 import { secondsToMmss } from "./parse.js";
 
 const POSITION_ORDER = { G: 0, D: 1, C: 2, R: 3, L: 4 };
@@ -27,7 +27,7 @@ style.textContent = `
   #shifts .sh-strip .clk { margin-left: auto; }
   #shifts .sh-strip .first::after { content: " \\25B4"; }
   #shifts.open .sh-strip .first::after { content: " \\25BE"; }
-  @media (min-width: 600px) {
+  @media ${DESK_QUERY} {
     #shifts tr.hd td { font-size: 12px; }
   }
 `;

@@ -3,7 +3,10 @@
 import { CAMERA_PRESETS, setCameraPreset, presetSnapshots, setStatsVisible }
     from "./scene.js";
 
-const NARROW = 600;
+// Touch screens get the sheet layout at any width: landscape phones lack the
+// height for side panels, and tablets read better with one panel at a time.
+export const PHONE_QUERY = "(max-width: 599px), (pointer: coarse)";
+export const DESK_QUERY = "(min-width: 600px) and (not (pointer: coarse))";
 
 const style = document.createElement("style");
 style.textContent = `
@@ -100,7 +103,18 @@ style.textContent = `
     z-index: 1; padding: 10px 12px; max-width: calc(100% - 2 * var(--hud-gap));
     width: max-content; max-height: calc(100% - 200px); overflow: auto;
   }
-  .hud-popover[hidden], #camera-popover[hidden] { display: none; }
+  .hud-popover[hidden], #camera-popover[hidden], #info-popover[hidden] { display: none; }
+  #info-popover { left: auto; right: var(--hud-gap); display: flex;
+    flex-direction: column; gap: 10px 24px; }
+  #info-popover .info-grid { display: grid; gap: 4px 14px;
+    grid-template-columns: max-content max-content; }
+  @media (max-height: 500px) {
+    #info-popover { flex-direction: row; align-items: flex-start;
+      max-height: calc(100% - 60px - var(--hud-gap)); }
+  }
+  #info-popover kbd { font: inherit; font-weight: 700; }
+  #info-events .key-row { display: flex; align-items: center; gap: 6px;
+    white-space: nowrap; }
   #camera-popover {
     display: grid; grid-template-columns: repeat(2, 160px); gap: 8px;
     padding: 8px;
@@ -118,22 +132,26 @@ style.textContent = `
 
   #hud-bottom {
     position: absolute; left: var(--hud-gap); right: var(--hud-gap);
-    bottom: var(--hud-gap); display: flex; flex-direction: column; gap: 6px;
+    bottom: 2px; display: flex; flex-direction: column; gap: 6px;
   }
   #legend {
-    position: fixed; left: var(--hud-gap); top: max(calc(20% - 9em), 64px); width: 340px;
-    pointer-events: none;
+    position: fixed; left: var(--hud-gap); top: calc(var(--hud-gap) + 40px); width: 340px;
+    pointer-events: none; padding-left: 0; padding-top: 0; overflow: hidden;
+    max-height: calc(100% - 3 * var(--hud-gap) - 40px - var(--hud-bottom-h, 150px));
   }
+  #legend .row.unfit { display: none; }
   #legend .row {
     display: grid;
-    grid-template-columns: 44px 24px 20px 92px 2ch minmax(0, 1fr);
-    gap: 6px; align-items: center; padding: 2px 0; opacity: 0.8;
+    grid-template-columns: 34px 28px 20px 68px 2ch minmax(0, 1fr);
+    gap: 4px; align-items: center; padding: 2px 0; opacity: 0.8;
   }
   .ev-logo { width: 24px; height: 24px; object-fit: contain; }
-  #legend .ev-logo { margin: -4px 0; }
+  #legend .ev-logo { width: 28px; height: 28px; margin: -6px 0; }
   #ev-peek { display: none; }
   #legend .num { text-align: right; }
   #legend .row:first-child { font-size: 15px; font-weight: 700; opacity: 1; }
+  /* The newest time stays at row size so every time fits one column width. */
+  #legend .row:first-child > :first-child { font-size: 12px; }
   #legend .what { white-space: nowrap; overflow: hidden;
     text-overflow: ellipsis; }
   #shifts {
@@ -142,32 +160,23 @@ style.textContent = `
       - var(--hud-bottom-h, 150px) - 2 * var(--hud-gap));
   }
   #shifts .sh-strip { display: none; }
-  #event-key {
-    position: fixed; left: var(--hud-gap);
-    bottom: calc(var(--hud-bottom-h, 150px) + 2 * var(--hud-gap));
-    display: flex; flex-direction: column; gap: 3px; font-size: 12px;
-  }
-  #event-key .key-row { display: flex; align-items: center; gap: 6px;
-    white-space: nowrap; }
 
   #hud-sheets { display: flex; gap: 6px; position: absolute; top: 18px;
     right: var(--hud-gap); pointer-events: auto; }
-  @media (min-width: ${NARROW}px) {
-    #hud-container.hide-events #legend, #hud-container.hide-shifts #shifts,
-    #hud-container.hide-key #event-key { display: none; }
-    #hud-bottom { bottom: calc(var(--hud-gap) - 16px); }
+  @media ${DESK_QUERY} {
+    #hud-container.hide-events #legend, #hud-container.hide-shifts #shifts { display: none; }
     #shifts { font-size: 14px; }
-    #legend, #event-key { --icon-px: 20px; }
-    #legend .row { grid-template-columns: 40px 26px 26px 96px 2ch minmax(0, 1fr);
+    #legend { --icon-px: 20px; }
+    #legend .row { grid-template-columns: 40px 32px 26px 80px 2ch minmax(0, 1fr);
       gap: 4px; padding: 0; margin-bottom: 1px; }
     #legend { font-size: 14px; }
     #legend .row:first-child { font-size: 16px; }
-    #legend .ev-logo { width: 26px; height: 26px; margin: 0; }
-    #event-key { font-size: 13px; }
+    #legend .row:first-child > :first-child { font-size: 14px; }
+    #legend .ev-logo { width: 32px; height: 32px; margin: -3px 0; }
   }
   #hud-sheets .sheet-btn { display: flex; align-items: center;
     justify-content: center; }
-  @media (max-width: ${NARROW - 1}px) {
+  @media ${PHONE_QUERY} {
     #hud-container { --hud-gap: 10px; }
     #scoreboard { top: var(--hud-gap); column-gap: 5px;
       grid-template-columns: 36px 46px 34px 110px 34px 46px 36px; }
@@ -176,15 +185,19 @@ style.textContent = `
     #scoreboard .score { font-size: 24px; }
     #scoreboard .status { font-size: 13px; }
     #scoreboard .sog { display: none; }
-    #event-key, #legend, #shifts, #ev-peek { display: none; }
+    #legend, #shifts, #ev-peek { display: none; }
     #hud-sheets { display: flex; flex-direction: column; gap: 6px;
       position: absolute; top: 72px; right: var(--hud-gap); pointer-events: auto; }
     #hud-container.sheet-events #legend,
     #hud-container.sheet-shifts #shifts {
       display: block; overflow: hidden;
-      max-height: min(45vh, calc(100dvh - 430px));
+      max-height: var(--sheet-max, 0px);
       background: none; border-radius: 10px;
       padding: 8px var(--hud-gap); pointer-events: none; }
+    #hud-container.sheet-events #legend { padding: 0 var(--hud-gap) 0 0;
+      height: var(--sheet-max, 0px); }
+    #hud-container.sheet-shifts #shifts { padding: 0;
+      height: var(--sheet-max, 0px); }
     #hud-container.sheet-events #legend .row:nth-child(n+4) { display: grid; }
     #hud-container.sheet-events #legend .row.unfit { display: none; }
     #hud-container.sheet-shifts #shifts .sh-strip { display: none; }
@@ -193,27 +206,24 @@ style.textContent = `
       grid-template-columns: 1fr 1fr; column-gap: 8px; }
     #shifts .sh-cols td:nth-child(3), #shifts .sh-long { display: none; }
     #shifts .sh-cols td { padding: 1px 2px; }
+    #shifts .sh-cols > :first-child td:first-child { padding-left: 0; }
+    #shifts .sh-cols > :last-child td:nth-child(2) { padding-right: 0; }
     #ev-peek.show { display: block; position: fixed; left: var(--hud-gap);
-      right: var(--hud-gap); bottom: 124px; padding: 6px 10px; font-size: 12px;
+      right: var(--hud-gap); bottom: 124px; padding: 6px 10px 6px 0; font-size: 12px;
       background: none; border-radius: 8px; pointer-events: none; }
-    #ev-peek .row { display: grid; gap: 6px; align-items: center;
-      grid-template-columns: 44px 24px 20px 92px 2ch minmax(0, 1fr); }
-    #ev-peek .ev-logo { width: 24px; height: 24px; object-fit: contain; }
+    #ev-peek .row { display: grid; gap: 4px; align-items: center;
+      grid-template-columns: 34px 28px 20px 68px 2ch minmax(0, 1fr); }
+    #ev-peek .ev-logo { width: 28px; height: 28px; object-fit: contain;
+      margin: -4px 0; }
     #ev-peek .num { text-align: right; }
     #ev-peek .what { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     #hud-container.sheet-events #ev-peek { display: none; }
     #ev-peek.show { z-index: 2; }
-    #ev-peek.show ~ #hud-bottom #shifts,
-    #ev-peek.show ~ #hud-bottom #event-key { transform: translateY(-44px); }
-    #shifts, #event-key { transition: transform 0.15s ease-out; }
-    #hud-container.sheet-key #event-key { display: grid; position: static;
-      grid-template-columns: 1fr 1fr; gap: 3px 10px; max-height: 45vh; overflow: auto;
-      background: var(--hud-panel); border-radius: 10px;
-      padding: 8px var(--hud-gap); pointer-events: auto; }
     #hud-icons { top: 72px; flex-direction: column; }
     #game-info { display: none; }
     .hud-popover { top: 72px; left: 54px;
       max-width: calc(100% - 54px - var(--hud-gap)); }
+    #info-popover { right: 54px; }
     #camera-popover { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     #legend, #shifts { position: static; width: auto; }
     #legend { font-size: 12px; }
@@ -224,6 +234,14 @@ style.textContent = `
     #shifts .sh-table { display: none; }
     #shifts.open .sh-table { display: table; margin-top: 6px; }
     #shifts.open { max-height: 50vh; overflow: auto; }
+  }
+  @media (pointer: coarse) and (max-height: 500px) {
+    #hud-icons, #hud-sheets { top: var(--hud-gap); flex-direction: row; }
+    .hud-popover { top: calc(var(--hud-gap) + 42px); left: var(--hud-gap); }
+    #info-popover { right: var(--hud-gap); }
+    #shifts .sh-cols td:nth-child(3) { display: table-cell; }
+    #shifts .sh-cols > :last-child td:nth-child(2) { padding-right: 2px; }
+    #shifts .sh-cols > :last-child td:nth-child(3) { padding-right: 0; }
   }
 `;
 document.head.appendChild(style);
@@ -287,8 +305,8 @@ icons.innerHTML = `
     <svg width="16" height="16" viewBox="0 0 16 16" fill="none"
       stroke="#fff" stroke-width="1.8" stroke-linecap="round">
       <circle cx="8" cy="9" r="5.5"/><path d="M8 9V6M6.5 1.5h3"/></svg></button>
-  <button class="hud-btn sheet-btn" id="key-sheet" aria-label="Icon key"
-    title="Icon key" aria-pressed="false">
+  <button class="hud-btn sheet-btn" id="info-toggle" aria-label="Information"
+    title="Information">
     <svg width="16" height="16" viewBox="0 0 16 16" fill="none"
       stroke="#fff" stroke-width="1.6" stroke-linecap="round"><circle cx="8" cy="8" r="6.5"/>
       <path d="M8 7.2V11.5"/><circle cx="8" cy="4.8" r="0.4" fill="#fff"/></svg></button>`;
@@ -296,8 +314,8 @@ icons.innerHTML = `
 export const backButton = icons.querySelector("#back-to-list");
 const sheetIcons = document.createElement("div");
 sheetIcons.id = "hud-sheets";
-sheetIcons.append(icons.querySelector("#key-sheet"),
-  ...icons.querySelectorAll(".sheet-btn:not(#key-sheet)"));
+sheetIcons.append(icons.querySelector("#info-toggle"),
+  ...icons.querySelectorAll(".sheet-btn:not(#info-toggle)"));
 
 const gameInfo = document.createElement("div");
 gameInfo.id = "game-info";
@@ -331,6 +349,7 @@ function setCameraOpen(open) {
     // Snapshots on each open so they show the current game's ice logo.
     if (open) {
         setFiltersOpen(false);
+        setInfoOpen(false);
         presetSnapshots().forEach((url, i) => {
             presetButtons[i].querySelector("img").src = url;
         });
@@ -348,19 +367,45 @@ filterPanel.hidden = true;
 const filterToggle = icons.querySelector("#filter-toggle");
 
 function setFiltersOpen(open) {
-    if (open) setCameraOpen(false);
+    if (open) { setCameraOpen(false); setInfoOpen(false); }
     filterPanel.hidden = !open;
     filterToggle.setAttribute("aria-expanded", String(open));
 }
 filterToggle.addEventListener("click", () => setFiltersOpen(filterPanel.hidden));
+const infoPanel = document.createElement("div");
+infoPanel.id = "info-popover";
+infoPanel.className = "hud-popover hud-el hud-solid";
+infoPanel.hidden = true;
+infoPanel.innerHTML = `<section><h3 class="hud-title">Controls</h3><div class="info-grid">${[
+    ["space", "play / pause"], ["\u2190 \u2192", "back / forward 5s"],
+    ["j l", "back / forward 10s"], ["< >", "slower / faster"],
+    ["1-8", "camera view"], ["drag", "rotate"], ["right-drag", "pan"],
+    ["wheel", "zoom"], ["double-click", "fly in and out"],
+].map(([k, v]) => `<kbd>${k.replace("<", "&lt;").replace(">", "&gt;")}</kbd><span>${v}</span>`).join("")}</div></section>
+<section><h3 class="hud-title">Events</h3><div class="info-grid" id="info-events"></div></section>`;
+// filters.js fills this with the event types of the loaded game.
+export const eventKeySection = infoPanel.querySelector("#info-events");
+const infoToggle = sheetIcons.querySelector("#info-toggle");
+infoToggle.setAttribute("aria-expanded", "false");
+function setInfoOpen(open) {
+    if (open) { setFiltersOpen(false); setCameraOpen(false); }
+    infoPanel.hidden = !open;
+    infoToggle.setAttribute("aria-expanded", String(open));
+}
+infoToggle.addEventListener("click", () => setInfoOpen(infoPanel.hidden));
+
 document.addEventListener("pointerdown", (e) => {
     if (!filterPanel.hidden && !filterPanel.contains(e.target)
         && !filterToggle.contains(e.target)) setFiltersOpen(false);
     if (!cameraPanel.hidden && !cameraPanel.contains(e.target)
         && !cameraToggle.contains(e.target)) setCameraOpen(false);
+    if (!infoPanel.hidden && !infoPanel.contains(e.target)
+        && !infoToggle.contains(e.target)) setInfoOpen(false);
 });
 document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") { setFiltersOpen(false); setCameraOpen(false); return; }
+    if (e.key === "Escape") {
+        setFiltersOpen(false); setCameraOpen(false); setInfoOpen(false); return;
+    }
     const t = e.target;
     if (t.isContentEditable || t.tagName === "INPUT" || e.metaKey || e.ctrlKey) return;
     const i = Number(e.key) - 1;
@@ -375,31 +420,29 @@ export const legendSection = document.createElement("div");
 legendSection.id = "legend";
 legendSection.className = "hud-el";
 export const shiftsSection = document.createElement("div");
-export const keySection = document.createElement("div");
-keySection.id = "event-key";
-keySection.className = "hud-el";
 shiftsSection.id = "shifts";
 shiftsSection.className = "hud-el";
-bottom.append(keySection, legendSection, shiftsSection);
+bottom.append(legendSection, shiftsSection);
 // timeline.js appends its bar last
 export const bottomSlot = bottom;
-// Desktop key and shifts are fixed, so they track the timeline's live height
+// Desktop shifts panel is fixed, so it tracks the timeline's live height
 // instead of a constant that breaks whenever the bar changes size.
 new ResizeObserver(() => {
     hudContainer.style.setProperty("--hud-bottom-h", `${bottom.offsetHeight}px`);
+    fitLegend();
 }).observe(bottom);
 
 const peek = document.createElement("div");
 peek.id = "ev-peek";
 
 hudContainer.append(scoreboard, icons, sheetIcons, filterPanel, cameraPanel,
-    peek, bottom);
+    infoPanel, peek, bottom);
 document.body.appendChild(hudContainer);
 
 // Phone only: one bottom sheet at a time, remembered across games.
 const sheetButtons = { events: sheetIcons.querySelector("#events-sheet"),
-    shifts: sheetIcons.querySelector("#shifts-sheet"), key: sheetIcons.querySelector("#key-sheet") };
-const narrow = matchMedia(`(max-width: ${NARROW - 1}px)`);
+    shifts: sheetIcons.querySelector("#shifts-sheet") };
+const narrow = matchMedia(PHONE_QUERY);
 // Phone sheets are exclusive; desktop panels toggle independently.
 function setSheet(which) {
     for (const [k, b] of Object.entries(sheetButtons)) {
@@ -419,13 +462,25 @@ function syncButtons() {
         String(narrow.matches ? hudContainer.classList.contains(`sheet-${k}`)
             : !hudContainer.classList.contains(`hide-${k}`)));
 }
-// Sheets pass touches to the rink, so the events list cannot scroll: show only
-// the newest rows that fit.
+// A sheet gets the height between the lowest top control and the timeline.
+function measureSheetSpace() {
+    const timeline = bottom.querySelector("#timeline");
+    if (!narrow.matches || !timeline) return;
+    const top = Math.max(...[icons, sheetIcons]
+        .map((e) => e.getBoundingClientRect().bottom));
+    const flexGap = parseFloat(getComputedStyle(bottom).rowGap) || 0;
+    // Clearance below the top controls, matching the timeline's row gap.
+    const space = timeline.getBoundingClientRect().top - 2 * flexGap - top;
+    hudContainer.style.setProperty("--sheet-max", `${Math.max(0, Math.floor(space))}px`);
+}
+// The list cannot scroll (phone sheets pass touches to the rink, the desktop
+// panel ignores the pointer): show only the newest rows that fit.
 function fitLegend() {
+    measureSheetSpace();
     const rows = legendSection.querySelectorAll(".row");
     rows.forEach((r) => r.classList.remove("unfit"));
-    if (!hudContainer.classList.contains("sheet-events")) return;
-    const limit = legendSection.getBoundingClientRect().top + legendSection.clientHeight - 8;
+    if (narrow.matches && !hudContainer.classList.contains("sheet-events")) return;
+    const limit = legendSection.getBoundingClientRect().top + legendSection.clientHeight;
     let over = false;
     for (const r of rows) {
         over ||= r.getBoundingClientRect().bottom > limit;
@@ -434,11 +489,13 @@ function fitLegend() {
 }
 new MutationObserver(fitLegend).observe(legendSection, { childList: true });
 addEventListener("resize", fitLegend);
-setSheet(localStorage.getItem("hokej.sheet") || null);
+// A stored sheet name may belong to a sheet that no longer exists.
+const savedSheet = localStorage.getItem("hokej.sheet");
+setSheet(Object.hasOwn(sheetButtons, savedSheet) ? savedSheet : null);
 for (const k of Object.keys(sheetButtons))
     setDesk(k, localStorage.getItem(`hokej.desk.${k}`) !== "0");
 syncButtons();
-narrow.addEventListener("change", syncButtons);
+narrow.addEventListener("change", () => { syncButtons(); fitLegend(); });
 for (const [k, b] of Object.entries(sheetButtons)) {
     b.addEventListener("click", () => {
         if (!narrow.matches) return setDesk(k, hudContainer.classList.contains(`hide-${k}`));
@@ -462,6 +519,13 @@ export function showPeek(row) {
     peek.classList.add("show");
     clearTimeout(peekTimer);
     peekTimer = setTimeout(() => peek.classList.remove("show"), 2000);
+}
+// Keeps a visible peek in step with the list when a seek changes the
+// newest event; it does not restart the hide timer.
+export function refreshPeek(row) {
+    if (!peek.classList.contains("show")) return;
+    if (row) peek.replaceChildren(row);
+    else peek.classList.remove("show");
 }
 
 // teams: [away, home] as { abbrev, color }; info is a dim subtitle line.
