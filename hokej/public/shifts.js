@@ -21,6 +21,7 @@ style.textContent = `
   #shifts tr.hd td { font-size: 10px; font-weight: 600; color: var(--hud-dim);
     padding-top: 6px; text-transform: uppercase; }
   #shifts tr.hd td:first-child { color: var(--hud-fg); }
+  #shifts tr.hd:first-child td { padding-top: 0; }
   #shifts .sh-strip > div { display: flex; gap: 5px; align-items: baseline;
     white-space: nowrap; overflow: hidden; }
   #shifts .sh-strip > div + div { margin-top: 3px; }

@@ -2,8 +2,6 @@
 // global set by three_global.js.
 import { RinkControls } from "./rinkControls.js";
 
-const CAMERA_HOME = [0, -75, 75];
-
 const w = window.innerWidth;
 const h = window.innerHeight;
 export const renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -25,11 +23,6 @@ export const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x878787);
 
 export const controls = new RinkControls(camera, renderer.domElement);
-{
-    const [x, y, z] = CAMERA_HOME;
-    const dist = Math.hypot(x, y, z);
-    controls.flyTo({ x: 0, y: 0, dist, az: Math.atan2(y, x), tilt: Math.asin(z / dist) }, 0);
-}
 
 // 35° elevation gives the broadcast look; nets sit at x=±89, benches at +y.
 const TILT = 35 * Math.PI / 180;
@@ -39,10 +32,9 @@ const BIRD_TILT = 85 * Math.PI / 180;
 const FIT_POINTS = [];
 for (const x of [-100, 0, 100]) for (const y of [-42.5, 42.5]) for (const z of [0, 3.5])
     FIT_POINTS.push(new THREE.Vector3(x, y, z));
-// Scoreboard on top, timeline at the bottom (CSS px).
-const HUD_TOP = 64;
-const HUD_BOTTOM = 72;
-const HUD_SIDE = 8;
+// The HUD is see-through, so the rink fits the whole viewport less this
+// margin (CSS px), not the space between HUD elements.
+const VIEW_MARGIN = 8;
 export const CAMERA_PRESETS = [
     { name: "Penalty box side", az: -Math.PI / 2, tilt: TILT },
     { name: "Bench side", az: Math.PI / 2, tilt: TILT },
@@ -86,15 +78,10 @@ function fitDistance(az, tilt, aspect, insets) {
     return hi;
 }
 
-// Measured from the live HUD so phone and desktop layouts both fit.
 function screenInsets() {
     const w = window.innerWidth, h = window.innerHeight;
-    let top = HUD_TOP, bottom = HUD_BOTTOM;
-    const board = document.getElementById("scoreboard")?.getBoundingClientRect();
-    if (board && board.height) top = board.bottom + HUD_SIDE;
-    const bar = document.getElementById("timeline")?.getBoundingClientRect();
-    if (bar && bar.height) bottom = h - bar.top + HUD_SIDE;
-    return { top: 2 * top / h, bottom: 2 * bottom / h, side: 2 * HUD_SIDE / w };
+    return { top: 2 * VIEW_MARGIN / h, bottom: 2 * VIEW_MARGIN / h,
+        side: 2 * VIEW_MARGIN / w };
 }
 
 export function presetPose(i, aspect = camera.aspect, insets = screenInsets()) {
@@ -109,9 +96,9 @@ const TWEEN_MS = 600;
 export function setCameraPreset(i, animate = true) {
     const p = CAMERA_PRESETS[i];
     if (!p) return;
-    localStorage.setItem("hokej.camera", String(i));
     const { az, tilt, dist } = presetPose(i);
     controls.flyTo({ x: 0, y: 0, dist, az, tilt }, animate ? TWEEN_MS : 0);
+    fittedPreset = i;
 }
 
 const THUMB_W = 160;
@@ -144,8 +131,71 @@ export function presetSnapshots() {
     return urls;
 }
 
-const saved = Number(localStorage.getItem("hokej.camera"));
-if (Number.isInteger(saved) && CAMERA_PRESETS[saved]) setCameraPreset(saved, false);
+// The view follows the screen's orientation: portrait looks down the rink's
+// length so the rink fills the tall screen. Rotating resets it, unless the
+// user turned on "Remember view", which keeps the exact view across loads.
+const LANDSCAPE_PRESET = 0;
+const PORTRAIT_PRESET = 2;
+const REMEMBER_KEY = "hokej.rememberView";
+const VIEW_KEY = "hokej.view";
+let rememberView = localStorage.getItem(REMEMBER_KEY) === "1";
+let autoPortrait = null;
+// The preset the camera still shows, so a resize can refit it; null once the
+// user drags, pinches, wheels or double-clicks.
+let fittedPreset = null;
+const dropFit = () => { fittedPreset = null; };
+renderer.domElement.addEventListener("wheel", dropFit);
+renderer.domElement.addEventListener("dblclick", dropFit);
+renderer.domElement.addEventListener("pointermove", (e) => { if (e.buttons) dropFit(); });
+function orientationView() {
+    autoPortrait = window.innerHeight > window.innerWidth;
+    setCameraPreset(autoPortrait ? PORTRAIT_PRESET : LANDSCAPE_PRESET, false);
+}
+function autoCamera() {
+    if (rememberView) return;
+    if ((window.innerHeight > window.innerWidth) !== autoPortrait) orientationView();
+    else if (fittedPreset !== null) setCameraPreset(fittedPreset, false);
+}
+
+function saveView() {
+    if (!rememberView) return;
+    const c = controls;
+    localStorage.setItem(VIEW_KEY, JSON.stringify({ x: c.target.x, y: c.target.y,
+        dist: c.dist, az: c.az, tilt: c.tilt }));
+}
+
+function loadView() {
+    try {
+        const v = JSON.parse(localStorage.getItem(VIEW_KEY));
+        const keys = ["x", "y", "dist", "az", "tilt"];
+        return v && keys.every((k) => Number.isFinite(v[k])) ? v : null;
+    } catch {
+        return null;
+    }
+}
+
+export const isRememberView = () => rememberView;
+export function setRememberView(on) {
+    rememberView = on;
+    localStorage.setItem(REMEMBER_KEY, on ? "1" : "0");
+    if (on) {
+        saveView();
+    } else {
+        localStorage.removeItem(VIEW_KEY);
+        autoPortrait = window.innerHeight > window.innerWidth;
+    }
+}
+
+// Saving on hide catches every drag and pinch without a write per frame;
+// mobile browsers fire visibilitychange where unload never fires.
+document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") saveView();
+});
+window.addEventListener("pagehide", saveView);
+
+const savedView = rememberView ? loadView() : null;
+if (savedView) controls.flyTo(savedView, 0);
+else orientationView();
 
 const debugHelpers = new THREE.Group();
 function renderTools() {
@@ -206,6 +256,7 @@ window.addEventListener("resize", () => {
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
     renderer.setSize(w, h);
+    autoCamera();
 });
 
 renderTools();

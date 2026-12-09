@@ -1,7 +1,7 @@
 // HUD shell: see-through overlay with scoreboard, icon cluster, popovers
 // and the slots other modules render into (legend, shifts, timeline).
-import { CAMERA_PRESETS, setCameraPreset, presetSnapshots, setStatsVisible }
-    from "./scene.js";
+import { CAMERA_PRESETS, setCameraPreset, presetSnapshots, setStatsVisible,
+    isRememberView, setRememberView } from "./scene.js";
 
 // Touch screens get the sheet layout at any width: landscape phones lack the
 // height for side panels, and tablets read better with one panel at a time.
@@ -101,7 +101,8 @@ style.textContent = `
   .hud-popover {
     position: absolute; top: calc(var(--hud-gap) + 42px); left: var(--hud-gap);
     z-index: 1; padding: 10px 12px; max-width: calc(100% - 2 * var(--hud-gap));
-    width: max-content; max-height: calc(100% - 200px); overflow: auto;
+    width: max-content; overflow: auto;
+    max-height: calc(100% - 3 * var(--hud-gap) - 42px - var(--hud-bottom-h, 150px));
   }
   .hud-popover[hidden], #camera-popover[hidden], #info-popover[hidden] { display: none; }
   #info-popover { left: auto; right: var(--hud-gap); display: flex;
@@ -110,9 +111,15 @@ style.textContent = `
     grid-template-columns: max-content max-content; }
   @media (max-height: 500px) {
     #info-popover { flex-direction: row; align-items: flex-start;
-      max-height: calc(100% - 60px - var(--hud-gap)); }
+      left: var(--hud-gap); width: calc(100% - 2 * var(--hud-gap));
+      box-sizing: border-box; z-index: 5;
+      max-height: calc(100% - 3 * var(--hud-gap) - 42px
+        - var(--hud-bottom-h, 150px) + 38px); }
+    #info-popover section:last-child { flex: 1; min-width: 0; }
+    #info-popover section:last-child .info-text { max-width: none; }
   }
   #info-popover kbd { font: inherit; font-weight: 700; }
+  #info-popover .info-text { max-width: 34ch; margin: 0 0 6px; }
   #info-events .key-row { display: flex; align-items: center; gap: 6px;
     white-space: nowrap; }
   #camera-popover {
@@ -129,15 +136,19 @@ style.textContent = `
   #camera-popover img { display: block; width: 100%; aspect-ratio: 16 / 9;
     background: #333; }
   #camera-popover span { display: block; padding: 2px 4px; }
+  #camera-popover #camera-remember { grid-column: 1 / -1; padding: 4px 0;
+    border-color: var(--hud-dim); text-align: center; }
+  #camera-remember[aria-pressed="true"] { background: rgba(255, 255, 255, 0.15); }
 
   #hud-bottom {
     position: absolute; left: var(--hud-gap); right: var(--hud-gap);
-    bottom: 2px; display: flex; flex-direction: column; gap: 6px;
+    bottom: 10px; display: flex; flex-direction: column; gap: 6px;
   }
+  #legend, #shifts { --panel-top: calc(var(--hud-gap) + 42px); }
   #legend {
-    position: fixed; left: var(--hud-gap); top: calc(var(--hud-gap) + 40px); width: 340px;
+    position: fixed; left: var(--hud-gap); top: var(--panel-top); width: 340px;
     pointer-events: none; padding-left: 0; padding-top: 0; overflow: hidden;
-    max-height: calc(100% - 3 * var(--hud-gap) - 40px - var(--hud-bottom-h, 150px));
+    max-height: calc(100% - 3 * var(--hud-gap) - 42px - var(--hud-bottom-h, 150px));
   }
   #legend .row.unfit { display: none; }
   #legend .row {
@@ -155,8 +166,8 @@ style.textContent = `
   #legend .what { white-space: nowrap; overflow: hidden;
     text-overflow: ellipsis; }
   #shifts {
-    position: fixed; right: var(--hud-gap); top: max(calc(20% - 9em), 64px); width: 300px;
-    max-height: calc(100% - max(calc(20% - 9em), 64px)
+    position: fixed; right: var(--hud-gap); top: var(--panel-top); width: 300px;
+    max-height: calc(100% - var(--panel-top)
       - var(--hud-bottom-h, 150px) - 2 * var(--hud-gap));
   }
   #shifts .sh-strip { display: none; }
@@ -242,6 +253,15 @@ style.textContent = `
     #shifts .sh-cols td:nth-child(3) { display: table-cell; }
     #shifts .sh-cols > :last-child td:nth-child(2) { padding-right: 2px; }
     #shifts .sh-cols > :last-child td:nth-child(3) { padding-right: 0; }
+  }
+  @media (max-height: 500px) {
+    #camera-popover { left: var(--hud-gap); right: var(--hud-gap);
+      width: auto; max-width: none; align-items: start;
+      grid-template-columns: repeat(4, minmax(0, 1fr)); z-index: 5;
+      max-height: calc(100% - 2 * var(--hud-gap) - 42px); }
+    #camera-popover img { object-fit: cover; }
+    #camera-popover button span { white-space: nowrap; overflow: hidden;
+      text-overflow: ellipsis; }
   }
 `;
 document.head.appendChild(style);
@@ -343,7 +363,19 @@ const presetButtons = CAMERA_PRESETS.map((p, i) => {
     b.addEventListener("click", () => { setCameraPreset(i); setCameraOpen(false); });
     return b;
 });
-cameraPanel.append(...presetButtons);
+const rememberToggle = document.createElement("button");
+rememberToggle.id = "camera-remember";
+const showRemember = () => {
+    const on = isRememberView();
+    rememberToggle.setAttribute("aria-pressed", String(on));
+    rememberToggle.innerHTML = `<span>Remember view: ${on ? "on" : "off"}</span>`;
+};
+showRemember();
+rememberToggle.addEventListener("click", () => {
+    setRememberView(!isRememberView());
+    showRemember();
+});
+cameraPanel.append(rememberToggle, ...presetButtons);
 
 function setCameraOpen(open) {
     // Snapshots on each open so they show the current game's ice logo.
@@ -382,7 +414,9 @@ infoPanel.innerHTML = `<section><h3 class="hud-title">Controls</h3><div class="i
     ["1-8", "camera view"], ["drag", "rotate"], ["right-drag", "pan"],
     ["wheel", "zoom"], ["double-click", "fly in and out"],
 ].map(([k, v]) => `<kbd>${k.replace("<", "&lt;").replace(">", "&gt;")}</kbd><span>${v}</span>`).join("")}</div></section>
-<section><h3 class="hud-title">Events</h3><div class="info-grid" id="info-events"></div></section>`;
+<section><h3 class="hud-title">Events</h3><div class="info-grid" id="info-events"></div></section>
+<section><h3 class="hud-title">Shot pressure</h3><p class="info-text">The wave on the timeline shows when each team was shooting: away above the bar, home below. Every shot attempt (goal, save, miss or block) adds a bell curve about one minute wide, so a run of quick shots builds a peak.</p>
+<p class="info-text">Height is shots per 60 minutes: the number of shots a team would take if it kept that pace for a full game. League average is about 55. Darker bands mark times when one side had more skaters.</p></section>`;
 // filters.js fills this with the event types of the loaded game.
 export const eventKeySection = infoPanel.querySelector("#info-events");
 const infoToggle = sheetIcons.querySelector("#info-toggle");

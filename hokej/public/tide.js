@@ -5,8 +5,8 @@
 const ATTEMPTS = new Set(["shot-on-goal", "missed-shot", "blocked-shot", "goal"]);
 
 // Seconds, the spread of one shot's bell. McCurdy does not publish his
-// scale; this matches the peaks of his 2026-12-05 DET at BOS chart.
-const SHAPE = 120;
+// scale; 60 matches the peaks of his 2026-12-06 SJS at PIT chart.
+const SHAPE = 60;
 const STEP = 2;
 
 const INV_SQRT_2PI = 1 / Math.sqrt(2 * Math.PI);
