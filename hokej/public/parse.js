@@ -1,5 +1,5 @@
 // NHL play-by-play and shiftcharts JSON -> plain objects for the visualizer.
-// Event selection mirrors hokej/src/jsonparser.rs process_play.
+// Event selection mirrors archive/hokej_csv_pipeline/src/jsonparser.rs process_play.
 
 const OT_SECONDS_REG_SEASON = 300;
 const PERIOD_SECONDS = 1200;

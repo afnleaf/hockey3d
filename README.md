@@ -1,5 +1,7 @@
-# hockey3d
+# [hockey3d](https://afnleaf.github.io/hokej)
 3d visualization of a hockey game from play by play data.
+
+
 
 ![](hockey3ddemo.webp)
 
@@ -42,8 +44,6 @@ For our first [visualization](https://stezup.dev/hokej) lets try a Three.js rend
 ## System Architecture
 - we want to be able to be a web server and an html packer at the same time
 - first lets get the game_data.csv packed up into the html all in one go
-
-
 
 ### API Routes
 - Config - https://api.nhle.com/stats/rest/en/config

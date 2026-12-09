@@ -20,7 +20,7 @@ target/
 # becomes html
 /output
 *.html
-/old
+/archive/old
 hokej/public/data.js
 hokej/.pack
 hokej/public/icon_glyphs.js
