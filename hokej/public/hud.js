@@ -408,12 +408,14 @@ const infoPanel = document.createElement("div");
 infoPanel.id = "info-popover";
 infoPanel.className = "hud-popover hud-el hud-solid";
 infoPanel.hidden = true;
-infoPanel.innerHTML = `<section><h3 class="hud-title">Controls</h3><div class="info-grid">${[
+const TOUCH_HELP = [["one finger", "rotate and tilt"], ["two fingers", "move"],
+    ["pinch", "zoom"], ["double-tap", "zoom in"]];
+infoPanel.innerHTML = `<section><h3 class="hud-title">Controls</h3><div class="info-grid">${(matchMedia("(pointer: coarse)").matches ? TOUCH_HELP : [
     ["space", "play / pause"], ["\u2190 \u2192", "back / forward 5s"],
     ["j l", "back / forward 10s"], ["< >", "slower / faster"],
     ["1-8", "camera view"], ["drag", "rotate"], ["right-drag", "pan"],
     ["wheel", "zoom"], ["double-click", "fly in and out"],
-].map(([k, v]) => `<kbd>${k.replace("<", "&lt;").replace(">", "&gt;")}</kbd><span>${v}</span>`).join("")}</div></section>
+]).map(([k, v]) => `<kbd>${k.replace("<", "&lt;").replace(">", "&gt;")}</kbd><span>${v}</span>`).join("")}</div></section>
 <section><h3 class="hud-title">Events</h3><div class="info-grid" id="info-events"></div></section>
 <section><h3 class="hud-title">Shot pressure</h3><p class="info-text">The wave on the timeline shows when each team was shooting: away above the bar, home below. Every shot attempt (goal, save, miss or block) adds a bell curve about one minute wide, so a run of quick shots builds a peak.</p>
 <p class="info-text">Height is shots per 60 minutes: the number of shots a team would take if it kept that pace for a full game. League average is about 55. Darker bands mark times when one side had more skaters.</p></section>`;

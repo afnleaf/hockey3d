@@ -19,11 +19,11 @@
     - box view paper work notes menu/game picker
     - jumbotron scoreboard ui timeline, etc?
 - [x] fix date pos, fix player name in event list
-- [] slight text shadow display cutoff issues
-- [] cohesive design on all screen sizes and touch vs mouse
-- [] loading game spinner
-- [] figure out overall more cohesive philosophy to *Clear Design*
+- [x] loading game spinner
 - [x] fix shot pressure wave: every peak fits, smaller, shots per 60 minutes
+- [] slight text shadow display cutoff issues
+- [] figure out overall more cohesive philosophy to *Clear Design*
+- [] cohesive design on all screen sizes and touch vs mouse
 
 ## Infra
 - [] nhl edge 2.0 api relay

@@ -21,9 +21,13 @@ const DRAG_PX = 4;
 const TAP_MS = 300;
 const TAP_PX = 24;
 const TOUCH_SLOP = 10;
-const TWO_SLOP = 18;
-// Twist joins a pinch only after a clear turn, about 20 degrees.
-const TWIST_UNLOCK = 20 * Math.PI / 180;
+// Fingers rarely leave the glass together; the last one down must travel this
+// far before it turns the view.
+const LIFT_SLOP = 30;
+// The finger gap must change this much before a two-finger drag also zooms.
+const PINCH_SLOP = 18;
+// Ice farther than this many camera distances races past under a small drag.
+const FAR_GRAB = 4;
 // Wheel zoom closes this share of the remaining gap every 16ms (~150ms settle).
 const ZOOM_EASE = 0.25;
 
@@ -51,10 +55,13 @@ export class RinkControls {
         this._mode = null;
         this._downX = 0;
         this._downY = 0;
+        this._slop = DRAG_PX;
         this._moved = false;
+        this._canTap = false;
         this._lastTap = { t: -1e9, x: 0, y: 0 };
-        this._two = { mx: 0, my: 0, len: 0, ang: 0, acc: 0, accTilt: 0, lock: null };
-        this._g = { mx: 0, my: 0, len: 0, ang: 0 };
+        this._two = { mx: 0, my: 0, len: 0, accX: 0, accY: 0, accLen: 0, pan: false, pinch: false };
+        this._twoDirty = false;
+        this._g = { mx: 0, my: 0, len: 0 };
 
         dom.style.touchAction = "none";
         dom.addEventListener("pointerdown", (e) => this._onDown(e));
@@ -85,6 +92,7 @@ export class RinkControls {
     update(now = performance.now()) {
         const dt = Math.min(100, now - this._t);
         this._t = now;
+        if (this._twoDirty) this._moveTwo();
         if (this.anim) {
             const k = Math.min(1, (now - this.anim.t0) / this.anim.ms);
             this._apply(this.to, k * k * (3 - 2 * k));
@@ -189,18 +197,24 @@ export class RinkControls {
         this._zoom = null;
         this.dom.setPointerCapture(e.pointerId);
         this._pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-        this._downX = e.clientX;
-        this._downY = e.clientY;
-        this._moved = false;
         if (this._pointers.size === 2) this._startTwo();
-        else if (this._pointers.size === 1) {
-            const alt = e.button === 2 || e.ctrlKey;
-            // Touch keeps one-finger pan; only the mouse swaps.
-            this._mode = e.pointerType === "mouse" && !alt ? "rotate" : "pan";
-            if (this._mode === "pan" && this._ground(e.clientX, e.clientY)) {
-                this._grab.copy(this._hit);
-            } else if (this._mode === "pan") this._mode = null;
+        if (this._pointers.size > 1) return;
+        const touch = e.pointerType === "touch";
+        this._arm(e.clientX, e.clientY, touch ? TOUCH_SLOP : DRAG_PX);
+        this._canTap = touch;
+        this._mode = e.button === 2 || e.ctrlKey ? "pan" : "rotate";
+        if (this._mode === "pan") {
+            if (this._ground(e.clientX, e.clientY)) this._grab.copy(this._hit);
+            else this._mode = null;
         }
+    }
+
+    // Holds the view until the pointer travels `slop` px from (x, y).
+    _arm(x, y, slop) {
+        this._downX = x;
+        this._downY = y;
+        this._slop = slop;
+        this._moved = false;
     }
 
     _onMove(e) {
@@ -210,10 +224,12 @@ export class RinkControls {
         const dy = e.clientY - p.y;
         p.x = e.clientX;
         p.y = e.clientY;
-        const slop = e.pointerType === "touch" ? TOUCH_SLOP : DRAG_PX;
+        // The browser reports each finger in its own event. Reading the pair
+        // between the two events would look like a pinch, so update() reads it
+        // once per frame.
+        if (this._pointers.size >= 2) { this._twoDirty = true; return; }
         const was = this._moved;
-        if (Math.hypot(e.clientX - this._downX, e.clientY - this._downY) > slop) this._moved = true;
-        if (this._pointers.size >= 2) { this._moveTwo(); return; }
+        if (Math.hypot(e.clientX - this._downX, e.clientY - this._downY) > this._slop) this._moved = true;
         // Imperfect fingers jiggle; hold the view until the drag is deliberate.
         if (!this._moved) return;
         // Re-grab where the slop ended so the view starts moving from here, not jumps.
@@ -223,24 +239,29 @@ export class RinkControls {
         }
         if (this._mode === "pan") this._keepUnder(e.clientX, e.clientY);
         else if (this._mode === "rotate") {
-            const h = this.dom.clientHeight;
-            this.az -= dx / h * Math.PI;
+            const { clientWidth: w, clientHeight: h } = this.dom;
+            // A portrait phone is too narrow to turn far at the height's scale.
+            const span = e.pointerType === "touch" ? Math.min(w, h) : h;
+            this.az -= dx / span * Math.PI;
             this.tilt = this._eff + dy / h * Math.PI;
             this.update();
         }
     }
 
     _onUp(e) {
-        if (!this._pointers.delete(e.pointerId)) return;
-        if (e.type === "pointerup" && e.pointerType === "touch" && !this._moved
-            && this._pointers.size === 0 && this._mode === "pan") this._tap(e);
-        if (this._pointers.size === 1) {
-            // Back to one finger: regrab under it so the ice does not jump.
-            for (const q of this._pointers.values()) {
-                this._mode = this._ground(q.x, q.y) ? "pan" : null;
-                if (this._mode) this._grab.copy(this._hit);
-            }
-        } else if (this._pointers.size === 0) this._mode = null;
+        if (!this._pointers.has(e.pointerId)) return;
+        if (this._twoDirty) this._moveTwo();
+        this._pointers.delete(e.pointerId);
+        const left = this._pointers.size;
+        if (left >= 2) this._startTwo();
+        else if (left === 1) {
+            const q = this._pointers.values().next().value;
+            this._mode = "rotate";
+            this._arm(q.x, q.y, LIFT_SLOP);
+        } else {
+            if (e.type === "pointerup" && this._canTap && !this._moved) this._tap(e);
+            this._mode = null;
+        }
     }
 
     _tap(e) {
@@ -262,49 +283,47 @@ export class RinkControls {
         g.mx = (a.x + b.x) / 2;
         g.my = (a.y + b.y) / 2;
         g.len = Math.hypot(b.x - a.x, b.y - a.y);
-        g.ang = Math.atan2(b.y - a.y, b.x - a.x);
         return g;
     }
 
     _startTwo() {
         this._mode = "two";
-        this._moved = true;
-        Object.assign(this._two, this._twoGeom(), { accLen: 0, accAng: 0, accTilt: 0, lock: null, twist: false });
+        this._canTap = false;
+        this._twoDirty = false;
+        Object.assign(this._two, this._twoGeom(), { accX: 0, accY: 0, accLen: 0, pan: false, pinch: false });
     }
 
     _moveTwo() {
+        this._twoDirty = false;
         const g = this._twoGeom();
         const s = this._two;
-        const dLen = g.len - s.len;
-        let dAng = g.ang - s.ang;
-        dAng -= Math.round(dAng / (2 * Math.PI)) * 2 * Math.PI;
-        const dmy = g.my - s.my;
-        s.accLen += dLen;
-        s.accAng += dAng;
-        s.accTilt += dmy;
-        const lenPx = Math.abs(s.accLen);
-        const angPx = Math.abs(s.accAng) * s.len;
-        const tiltPx = Math.abs(s.accTilt);
-        // One gesture per touch: whichever axis clears the slop first wins,
-        // so the other axes do not pick up finger noise.
-        if (!s.lock && Math.max(lenPx, angPx, tiltPx) > TWO_SLOP) {
-            if (tiltPx >= lenPx && tiltPx >= angPx) s.lock = "tilt";
-            else { s.lock = "pinch"; s.twist = angPx > lenPx; }
+        const dx = g.mx - s.mx;
+        const dy = g.my - s.my;
+        s.accX += dx;
+        s.accY += dy;
+        s.accLen += g.len - s.len;
+        if (Math.abs(s.accLen) > PINCH_SLOP) s.pinch = true;
+        if (s.pinch || Math.hypot(s.accX, s.accY) > TOUCH_SLOP) s.pan = true;
+        if (s.pan) {
+            const held = this._ground(s.mx, s.my)
+                && this._hit.distanceTo(this.camera.position) < this.dist * FAR_GRAB;
+            if (held) this._grab.copy(this._hit);
+            // Raw 1:1 pinch ratio felt too fast on phones.
+            if (s.pinch && g.len > 1 && s.len > 1) this.dist *= Math.pow(s.len / g.len, 0.6);
+            if (held) this._keepUnder(g.mx, g.my);
+            else this._slide(dx, dy);
         }
-        if (s.lock === "pinch" && !s.twist && Math.abs(s.accAng) > TWIST_UNLOCK) s.twist = true;
-        if (s.lock === "tilt") {
-            this.tilt = this._eff + dmy / this.dom.clientHeight * Math.PI;
-            this.update();
-        } else if (s.lock === "pinch") {
-            if (this._ground(s.mx, s.my)) {
-                this._grab.copy(this._hit);
-                // Raw 1:1 pinch ratio felt too fast on phones.
-                if (g.len > 1 && s.len > 1) this.dist *= Math.pow(s.len / g.len, 0.6);
-                if (s.twist) this.az -= dAng;
-                this._keepUnder(g.mx, g.my);
-            }
-        }
-        s.mx = g.mx; s.my = g.my; s.len = g.len; s.ang = g.ang;
+        s.mx = g.mx; s.my = g.my; s.len = g.len;
+    }
+
+    // Moves by screen pixels, for drags on the sky where there is no ice to hold.
+    _slide(dx, dy) {
+        const k = 2 * this.dist * Math.tan(this.camera.fov * DEG / 2) / this.dom.clientHeight;
+        const c = Math.cos(this.az);
+        const s = Math.sin(this.az);
+        this.target.x += (s * dx - c * dy) * k;
+        this.target.y += (-c * dx - s * dy) * k;
+        this._place();
     }
 
     _onWheel(e) {
