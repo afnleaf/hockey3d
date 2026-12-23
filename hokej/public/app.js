@@ -3,6 +3,7 @@ import { loadGame } from "./viz.js";
 import { pause } from "./timeline.js";
 import { backButton as back } from "./hud.js";
 import { setStatsInGame, setCameraPreset, CAMERA_PRESETS } from "./scene.js";
+import { createLoader, LoadError } from "./loader.js";
 import { RELAY_BASE, logoUrl } from "./relay.js";
 
 // Routes: "" = game list, "#date=YYYY-MM-DD" = list for a day,
@@ -101,10 +102,10 @@ const FIRST_DAY = "2009-10-01";
         .game-card img { width: 32px; height: 32px; }
         .game-card .abbrev { font-size: 17px; }
       }
-      #visualizer-status { position: fixed; top: 50%; left: 50%;
-        transform: translate(-50%, -50%); z-index: 1100; padding: 14px 20px;
-        background: rgba(20, 20, 20, 0.9); color: #eee; border-radius: 8px;
-        font: 16px 'Atkinson Hyperlegible Next', sans-serif; }
+      #visualizer-status { position: fixed; inset: 0; z-index: 1100;
+        display: grid; align-items: center; overflow: auto; padding: 0 20px;
+        background: rgba(12, 18, 26, 0.9); }
+      #visualizer-status[hidden] { display: none; }
     `;
     document.head.appendChild(style);
 
@@ -126,6 +127,7 @@ const FIRST_DAY = "2009-10-01";
 
     const vizStatus = document.createElement("div");
     vizStatus.id = "visualizer-status";
+    vizStatus.hidden = true;
     document.body.append(vizStatus);
 
     const list = page.querySelector("#game-list");
@@ -149,15 +151,20 @@ const FIRST_DAY = "2009-10-01";
         return d.toISOString().slice(0, 10);
     }
 
-    async function fetchJSON(path) {
-        let r;
-        try {
-            r = await fetch(RELAY_BASE + path, { headers: { "X-Histos-App": "hokej" } });
-        } catch (e) {
-            throw new Error("Relay unreachable at " + RELAY_BASE);
-        }
-        if (!r.ok) throw new Error(`Relay returned HTTP ${r.status}`);
-        return r.json();
+    // Only one load is on screen at a time; the newest replaces the others.
+    let loader = null;
+
+    function startLoader(host, options) {
+        loader?.stop();
+        loader = createLoader(options);
+        host.replaceChildren(loader.root);
+        return loader;
+    }
+
+    function failureText(e) {
+        if (e instanceof LoadError) return e.message;
+        console.error(e);
+        return "The data arrived, but this page could not show it: " + e.message;
     }
 
     function message(text) {
@@ -244,39 +251,51 @@ const FIRST_DAY = "2009-10-01";
         return card;
     }
 
+    function limitDays() {
+        if (!lastDay) return;
+        dayInput.max = lastDay;
+        page.querySelector("#next-day").disabled = shownDate >= lastDay;
+    }
+
     async function showList(date) {
         page.hidden = false;
         setStatsInGame(false);
         pause();
         back.hidden = true;
         vizStatus.hidden = true;
+        const seq = ++requestSeq;
+        loader?.stop();
         if (date < FIRST_DAY) date = FIRST_DAY;
         if (lastDay && date > lastDay) date = lastDay;
         if (date === shownDate && list.querySelector(".game-card")) return;
         shownDate = date;
         dayInput.value = date;
-        if (lastDay) dayInput.max = lastDay;
         page.querySelector("#prev-day").disabled = date <= FIRST_DAY;
-        page.querySelector("#next-day").disabled = !!lastDay && date >= lastDay;
+        limitDays();
         dayLabel.textContent = new Date(date + "T12:00:00Z").toLocaleDateString(
             [], { weekday: "short", month: "short", day: "2-digit", year: "numeric",
                 timeZone: "UTC" });
-        const seq = ++requestSeq;
-        message("Loading games...");
+        const ld = startLoader(list, {
+            title: "Loading games",
+            size: 95e3,
+            onRetry: () => showList(date),
+        });
         try {
-            const s = await fetchJSON(`/v1/schedule/${date}`);
+            const s = await ld.fetchJSON(`/v1/schedule/${date}`);
             if (seq !== requestSeq) return;
             const day = (s.gameWeek || []).find((d) => d.date === date);
             const games = day ? day.games : [];
+            ld.stop();
             if (!games.length) {
                 message("No games on this day.");
                 return;
             }
+            for (const g of games) listedGames.set(String(g.id), g);
             list.replaceChildren(...games.map(gameCard));
         } catch (e) {
             if (seq !== requestSeq) return;
             shownDate = null;
-            message("Could not load games: " + e.message);
+            ld.fail(failureText(e));
         }
     }
 
@@ -285,20 +304,34 @@ const FIRST_DAY = "2009-10-01";
         setStatsInGame(true);
         back.hidden = false;
         vizStatus.hidden = false;
-        vizStatus.textContent = `Loading game ${id}...`;
+        const g = listedGames.get(id);
+        const teams = g && [g.awayTeam, g.homeTeam].map((t) => ({
+            abbrev: t.abbrev, logo: logoUrl(t.logo ?? t.darkLogo) }));
+        const ld = startLoader(vizStatus, {
+            title: teams ? teams.map((t) => t.abbrev).join(" @ ") : "Loading game",
+            teams,
+            dark: true,
+            size: 400e3,
+            onRetry: () => showGame(id),
+            onBack: () => back.click(),
+        });
         const seq = ++requestSeq;
         gameLoaded = true;
         try {
-            const { pbp, shifts } = await fetchJSON(`/v1/game/${id}`);
+            const { pbp, shifts } = await ld.fetchJSON(`/v1/game/${id}`);
             if (seq !== requestSeq) return;
-            loadGame(pbp, shifts, "");
+            // the relay sends null when the NHL gave it no shift data
+            await ld.draw(() => loadGame(pbp, shifts,
+                shifts ? "" : "the NHL did not send it"));
+            if (seq !== requestSeq) return;
+            ld.stop();
             document.title = `${pbp.awayTeam.abbrev} @ ${pbp.homeTeam.abbrev} - hokej`;
             vizStatus.hidden = true;
             // the list returns to the game's own day when Back is pressed
             if (pbp.gameDate) shownDateForBack = pbp.gameDate;
         } catch (e) {
             if (seq !== requestSeq) return;
-            vizStatus.textContent = `Could not load game ${id}: ${e.message}`;
+            ld.fail(failureText(e));
         }
     }
 
@@ -306,6 +339,8 @@ const FIRST_DAY = "2009-10-01";
     // game objects stay in the scene, so the bare arena needs a fresh page
     let gameLoaded = false;
     let lastDay = null;
+    // id to schedule entry, so a game opened from the list shows its clubs
+    const listedGames = new Map();
 
     function route() {
         const params = new URLSearchParams(location.hash.slice(1));
@@ -366,9 +401,18 @@ const FIRST_DAY = "2009-10-01";
         document.body.classList.add("arena");
         page.hidden = true;
     }
-    // today's schedule carries the current season's playoffEndDate, the
-    // last day the API schedules; route anyway if it fails
-    fetchJSON(`/v1/schedule/${localToday()}`)
-        .then((s) => { lastDay = s.playoffEndDate || null; }, () => {})
-        .finally(route);
+    route();
+    // Today's schedule carries the current season's playoffEndDate, the last
+    // day the API schedules. The view does not wait for it: without the date
+    // only the end of the day range is open.
+    fetch(`${RELAY_BASE}/v1/schedule/${localToday()}`,
+        { headers: { "X-Histos-App": "hokej" } })
+        .then((r) => r.json())
+        .then((s) => {
+            lastDay = s.playoffEndDate || null;
+            if (!shownDate) return;
+            limitDays();
+            if (!page.hidden && lastDay && shownDate > lastDay) showList(lastDay);
+        })
+        .catch((e) => console.warn("season end date not loaded:", e));
 })();
