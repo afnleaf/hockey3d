@@ -9,6 +9,7 @@ use axum::{
 use r2d2_sqlite::SqliteConnectionManager;
 use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, params};
 use serde::{Deserialize, de::IgnoredAny};
+use serde_json::value::RawValue;
 use std::{
     collections::HashMap,
     net::{IpAddr, SocketAddr},
@@ -21,7 +22,7 @@ use std::{
 };
 use tokio::sync::{Semaphore, mpsc, oneshot};
 use tower_http::cors::CorsLayer;
-use tracing::{error, info};
+use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
 
 // configuration defaults
@@ -45,7 +46,7 @@ const LOGO_MAX: usize = 512 * 1024;
 const READERS: u32 = 8;
 const BODY_MAX: usize = 8 * 1024 * 1024;
 const UPSTREAM_PARALLEL: usize = 8;
-const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(15);
+const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(5);
 pub mod defaults;
 
 
@@ -186,6 +187,21 @@ impl GameRecord {
             self.hash.iter().map(|b| format!("{b:02x}")).collect();
         format!("\"{hex}\"")
     }
+
+    fn shifts(&self) -> &[u8] {
+        #[derive(Deserialize)]
+        struct Stored<'a> {
+            #[serde(borrow)]
+            shifts: &'a RawValue,
+        }
+        let stored: Stored =
+            serde_json::from_slice(&self.body).expect("stored body");
+        stored.shifts.get().as_bytes()
+    }
+
+    fn shifts_missing(&self) -> bool {
+        self.body.ends_with(br#","shifts":null}"#)
+    }
 }
 
 pub fn due(r: &GameRecord, now: u64) -> bool {
@@ -193,6 +209,7 @@ pub fn due(r: &GameRecord, now: u64) -> bool {
     let gap = match r.state {
         GameState::Fut | GameState::Pre => PREGAME_GAP,
         GameState::Live | GameState::Crit => LIVE_GAP,
+        _ if r.shifts_missing() => PREGAME_GAP,
         GameState::Final | GameState::Off if closed_age < SETTLE_AFTER => {
             CLOSED_GAP
         }
@@ -496,20 +513,38 @@ impl Upstream {
 
     pub async fn get(&self, url: String) -> Option<Vec<u8>> {
         let _slot = self.slots.acquire().await.ok()?;
-        let mut r = self.http.get(url).send().await.ok()?;
-        if !r.status().is_success()
-            || r.content_length().is_some_and(|n| n as usize > BODY_MAX)
-        {
-            return None;
+        let started = Instant::now();
+        match self.read(&url).await {
+            Ok(body) => Some(body),
+            Err(reason) => {
+                let ms = started.elapsed().as_millis() as u64;
+                error!(url, reason, ms, "upstream request failed");
+                None
+            }
+        }
+    }
+
+    async fn read(&self, url: &str) -> Result<Vec<u8>, String> {
+        // Display omits the cause, so a timeout would look like any other error
+        let cause = |e: reqwest::Error| format!("{:?}", e.without_url());
+        let mut r = self.http.get(url).send().await.map_err(cause)?;
+        if !r.status().is_success() {
+            return Err(r.status().to_string());
+        }
+        if r.content_length().is_some_and(|n| n as usize > BODY_MAX) {
+            return Err("body too large".into());
         }
         let mut body = Vec::new();
-        while let Some(chunk) = r.chunk().await.ok()? {
+        while let Some(chunk) = r.chunk().await.map_err(cause)? {
             if body.len() + chunk.len() > BODY_MAX {
-                return None;
+                return Err("body too large".into());
             }
             body.extend_from_slice(&chunk);
         }
-        (!body.is_empty()).then_some(body)
+        if body.is_empty() {
+            return Err("empty body".into());
+        }
+        Ok(body)
     }
 
     pub async fn fetch(
@@ -526,9 +561,7 @@ impl Upstream {
                 self.stats
             )),
         );
-        let (Some(pbp), Some(shifts)) = (pbp, shifts) else {
-            return Err(RelayError::Upstream);
-        };
+        let pbp = pbp.ok_or(RelayError::Upstream)?;
         #[derive(Deserialize)]
         struct Head<'a> {
             id: u32,
@@ -550,8 +583,15 @@ impl Upstream {
             );
             return Err(RelayError::UnknownState);
         };
-        serde_json::from_slice::<IgnoredAny>(&shifts)
-            .map_err(|_| RelayError::Upstream)?;
+        let shifts = shifts.filter(|s| {
+            serde_json::from_slice::<IgnoredAny>(s)
+                .inspect_err(|e| error!(game_id = n, error = %e, "bad shifts"))
+                .is_ok()
+        });
+        let shifts = shifts
+            .as_deref()
+            .or_else(|| old.map(GameRecord::shifts))
+            .unwrap_or(b"null");
         let mut body = Vec::with_capacity(pbp.len() + shifts.len() + 64);
         body.extend_from_slice(
             format!(r#"{{"id":{n},"state":"{}","pbp":"#, state.as_str())
@@ -559,7 +599,7 @@ impl Upstream {
         );
         body.extend_from_slice(&pbp);
         body.extend_from_slice(br#","shifts":"#);
-        body.extend_from_slice(&shifts);
+        body.extend_from_slice(shifts);
         body.push(b'}');
         let off_since = old
             .and_then(|r| r.off_since)
@@ -608,6 +648,10 @@ impl Drop for KeyLock<'_> {
     }
 }
 
+fn game_key(id: GameId) -> String {
+    format!("game_{}", id.0)
+}
+
 impl Relay {
     fn now(&self) -> u64 {
         match &self.clock {
@@ -635,8 +679,35 @@ impl Relay {
         }
     }
 
-    async fn record(&self, id: GameId) -> Result<GameRecord, RelayError> {
-        let _lock = self.key_lock(format!("game_{}", id.0)).await;
+    async fn record(
+        self: &Arc<Self>,
+        id: GameId,
+    ) -> Result<GameRecord, RelayError> {
+        match self.store.get(id).await? {
+            Some(r) if r.state.closed() => {
+                if due(&r, self.now()) {
+                    self.refresh_in_background(id);
+                }
+                Ok(r)
+            }
+            _ => self.refresh(id).await,
+        }
+    }
+
+    fn refresh_in_background(self: &Arc<Self>, id: GameId) {
+        // A held key means a fetch is running. Without this check, opens during
+        // an NHL outage would queue one timeout each.
+        if self.locks.lock().unwrap().contains_key(&game_key(id)) {
+            return;
+        }
+        let relay = Arc::clone(self);
+        tokio::spawn(async move {
+            let _ = relay.refresh(id).await;
+        });
+    }
+
+    async fn refresh(&self, id: GameId) -> Result<GameRecord, RelayError> {
+        let _lock = self.key_lock(game_key(id)).await;
         let mut old = self.store.get(id).await?;
         let now = self.now().max(old.as_ref().map_or(0, |r| r.fetched_at));
         if let Some(fresh) = old.take_if(|r| !due(r, now)) {
@@ -780,7 +851,11 @@ async fn schedule(
     }
     match r.schedule(&date).await {
         Ok(body) => {
-            ([(header::CONTENT_TYPE, "application/json")], body).into_response()
+            let h = [
+                (header::CONTENT_TYPE, "application/json".to_owned()),
+                (header::CACHE_CONTROL, format!("max-age={SCHEDULE_TTL}")),
+            ];
+            (h, body).into_response()
         }
         Err(code) => code.into_response(),
     }
@@ -818,6 +893,7 @@ async fn guard(
         return RelayError::Overloaded.into_response();
     };
     if !r.take_token(client_ip(&req)) {
+        warn!("request rejected by the rate limit");
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     }
     next.run(req).await

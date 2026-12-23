@@ -71,6 +71,11 @@ struct Mock {
     /// Bumped to change the pbp body, and so the game hash.
     rev: AtomicUsize,
     /// "pbp", "shifts", "all", or "" for none.
+    hang: Mutex<&'static str>,
+    /// Play-by-play requests in progress, and the most seen at once.
+    open: AtomicUsize,
+    peak: AtomicUsize,
+    /// "pbp", "shifts", "all", or "" for none.
     fail: Mutex<&'static str>,
     delay_ms: AtomicU64,
     pbp: AtomicUsize,
@@ -86,6 +91,9 @@ impl Mock {
     }
     fn fail(&self, feed: &'static str) {
         *self.fail.lock().unwrap() = feed;
+    }
+    fn hang(&self, feed: &'static str) {
+        *self.hang.lock().unwrap() = feed;
     }
     /// Hits on pbp, boxscore, shifts.
     fn feeds(&self) -> [usize; 3] {
@@ -103,6 +111,10 @@ impl Mock {
             _ => &self.shifts,
         };
         c.fetch_add(1, Ordering::SeqCst);
+        let hang = *self.hang.lock().unwrap();
+        if hang == name || hang == "all" {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+        }
         let ms = self.delay_ms.load(Ordering::SeqCst);
         tokio::time::sleep(Duration::from_millis(ms)).await;
         let fail = *self.fail.lock().unwrap();
@@ -148,7 +160,11 @@ async fn pbp(State(m): M, Path(id): Path<String>) -> Response {
             r#"{{"id":{id},"gameState":"{state}","rev":{rev},"plays":[]}}"#
         ),
     };
-    m.feed("pbp", body).await
+    let open = m.open.fetch_add(1, Ordering::SeqCst) + 1;
+    m.peak.fetch_max(open, Ordering::SeqCst);
+    let r = m.feed("pbp", body).await;
+    m.open.fetch_sub(1, Ordering::SeqCst);
+    r
 }
 
 async fn boxscore(State(m): M) -> &'static str {
@@ -165,7 +181,16 @@ async fn schedule(State(m): M, Path(d): Path<String>) -> Response {
     if *m.fail.lock().unwrap() == "schedule" {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
-    format!(r#"{{"date":"{d}","gameWeek":[]}}"#).into_response()
+    format!(
+        r#"{{"date":"{d}","gameWeek":[
+            {{"date":"{d}","games":[
+                {{"id":{GAME},"gameState":"OFF"}},
+                {{"id":{OTHER_GAME},"gameState":"FINAL"}},
+                {{"id":2026020226,"gameState":"FUT"}}]}},
+            {{"date":"2000-01-01","games":[
+                {{"id":2026020227,"gameState":"OFF"}}]}}]}}"#
+    )
+    .into_response()
 }
 
 async fn logo(
@@ -233,6 +258,16 @@ impl Env {
         let (code, body) = self.get().await;
         assert_eq!(code, 200, "{body}");
         serde_json::from_str(&body).unwrap()
+    }
+    /// Waits for a background refresh to reach the wanted play-by-play.
+    async fn until_rev(&self, rev: u64) {
+        for _ in 0..200 {
+            if self.json().await["pbp"]["rev"] == rev {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("revision {rev} never served");
     }
 }
 
@@ -345,8 +380,8 @@ async fn game_is_cors_open_to_any_origin() {
 }
 
 #[tokio::test]
-async fn any_failed_part_without_row_is_502_and_stores_nothing() {
-    for feed in ["pbp", "shifts", "all"] {
+async fn failed_pbp_without_row_is_502_and_stores_nothing() {
+    for feed in ["pbp", "all"] {
         let e = setup("LIVE").await;
         e.m.fail(feed);
         assert_eq!(e.get().await.0, 502, "{feed}");
@@ -372,7 +407,7 @@ async fn pbp_of_another_game_is_502_and_stores_nothing() {
 
 #[tokio::test]
 async fn failed_part_with_row_serves_stored_row() {
-    for feed in ["pbp", "shifts", "all"] {
+    for feed in ["pbp", "all"] {
         let e = setup("LIVE").await;
         let first = e.get().await;
         e.tick(15);
@@ -381,6 +416,122 @@ async fn failed_part_with_row_serves_stored_row() {
         assert_eq!(e.get().await, first, "{feed}");
         assert_eq!(e.m.feeds(), [2, 0, 2], "{feed}");
     }
+}
+
+#[tokio::test]
+async fn failed_shifts_without_row_serves_null_shifts_until_corrected() {
+    let e = setup("OFF").await;
+    e.m.fail("shifts");
+    let v = e.json().await;
+    assert_eq!(v["pbp"]["rev"], 0);
+    assert!(v["shifts"].is_null());
+    e.m.fail("");
+    e.tick(59);
+    e.get().await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(e.m.feeds(), [1, 0, 1], "retry waits 60 s");
+    e.tick(1);
+    e.m.rev.store(1, Ordering::SeqCst);
+    e.until_rev(1).await;
+    assert_eq!(e.json().await["shifts"]["total"], 0);
+}
+
+#[tokio::test]
+async fn failed_shifts_with_row_keeps_stored_shifts_and_new_plays() {
+    let e = setup("LIVE").await;
+    e.get().await;
+    e.tick(15);
+    e.m.rev.store(1, Ordering::SeqCst);
+    e.m.fail("shifts");
+    let v = e.json().await;
+    assert_eq!(v["pbp"]["rev"], 1);
+    assert_eq!(v["shifts"]["total"], 0);
+}
+
+#[tokio::test]
+async fn finished_game_is_served_at_once_and_corrected_behind() {
+    let e = setup("OFF").await;
+    let first = e.get().await;
+    e.tick(600);
+    e.m.rev.store(1, Ordering::SeqCst);
+    e.m.delay_ms.store(300, Ordering::SeqCst);
+    for _ in 0..5 {
+        let t = Instant::now();
+        assert_eq!(e.get().await, first);
+        assert!(t.elapsed() < Duration::from_millis(250));
+    }
+    e.until_rev(1).await;
+    assert_eq!(e.m.feeds(), [2, 0, 2], "one refresh for all opens");
+}
+
+#[tokio::test]
+async fn hung_nhl_never_delays_a_stored_finished_game() {
+    let e = setup("OFF").await;
+    let first = e.get().await;
+    e.tick(600);
+    e.m.hang("all");
+    let t = Instant::now();
+    for _ in 0..5 {
+        assert_eq!(e.get().await, first);
+    }
+    assert!(t.elapsed() < Duration::from_secs(1), "{:?}", t.elapsed());
+    assert_eq!(e.m.feeds(), [2, 0, 2], "opens do not queue refreshes");
+}
+
+#[tokio::test]
+async fn hung_shifts_give_up_after_5_s_and_the_log_names_them() {
+    let (logs, _g) = Logs::start();
+    let e = setup("OFF").await;
+    e.m.hang("shifts");
+    let t = Instant::now();
+    let v = e.json().await;
+    assert!(t.elapsed() < Duration::from_secs(7), "{:?}", t.elapsed());
+    assert_eq!(v["pbp"]["rev"], 0);
+    assert!(v["shifts"].is_null());
+    let failed = logs.matching("upstream request failed");
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert!(failed[0].contains("shiftcharts"), "{failed:?}");
+    assert!(failed[0].contains("TimedOut"), "{failed:?}");
+}
+
+async fn prefetch(relay: &str) -> std::process::Output {
+    let mut c = std::process::Command::new("bash");
+    c.arg(concat!(env!("CARGO_MANIFEST_DIR"), "/prefetch_games.sh"))
+        .arg("2026-10-31")
+        .env("RELAY_URL", relay)
+        .env("PREFETCH_PAUSE", "0")
+        .env("PREFETCH_RETRY_DELAY", "1");
+    tokio::task::spawn_blocking(move || c.output().unwrap())
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn prefetch_stores_the_days_finished_games_one_at_a_time() {
+    let e = setup("OFF").await;
+    e.m.delay_ms.store(100, Ordering::SeqCst);
+    let out = prefetch(&e.relay).await;
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(e.rows(), 2);
+    assert_eq!(e.m.feeds(), [2, 0, 2]);
+    assert_eq!(e.m.peak.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn prefetch_reports_failure_and_still_tries_every_game() {
+    for (feed, tries) in [("pbp", 8), ("shifts", 2)] {
+        let e = setup("OFF").await;
+        e.m.fail(feed);
+        let out = prefetch(&e.relay).await;
+        assert!(!out.status.success(), "{feed}");
+        let err = String::from_utf8(out.stderr).unwrap();
+        assert!(err.contains(GAME), "{feed}: {err}");
+        assert!(err.contains(OTHER_GAME), "{feed}: {err}");
+        assert_eq!(e.m.feeds()[0], tries, "{feed}");
+    }
+    let e = setup("OFF").await;
+    e.m.fail("schedule");
+    assert!(!prefetch(&e.relay).await.status.success());
 }
 
 #[tokio::test]
@@ -451,6 +602,8 @@ async fn refetch_gap_follows_state() {
         }
         e.tick(ago);
         assert_eq!(e.get().await.0, 200);
+        // finished games refresh after the reply
+        tokio::time::sleep(Duration::from_millis(50)).await;
         let n = if refetched { 2 } else { 1 };
         assert_eq!(e.m.feeds(), [n, 0, n], "{state} {ago} {off:?}");
     }
@@ -467,6 +620,8 @@ async fn off_since_is_set_on_first_close_and_kept() {
     assert_eq!(e.off_since(), Some(T0 as i64 + 15));
     e.m.set_state("OFF");
     e.tick(600);
+    e.m.rev.store(1, Ordering::SeqCst);
+    e.until_rev(1).await;
     assert_eq!(e.json().await["state"], "OFF");
     assert_eq!(e.off_since(), Some(T0 as i64 + 15));
 }
@@ -614,6 +769,7 @@ async fn schedule_is_proxied_and_cached() {
         let r = c.get(&url).header("Origin", ORIGIN).send().await.unwrap();
         assert_eq!(r.status(), 200);
         assert_eq!(r.headers()["access-control-allow-origin"], "*");
+        assert_eq!(r.headers()["cache-control"], "max-age=20");
         assert!(r.text().await.unwrap().contains(r#""date":"2026-10-31""#));
     }
     assert_eq!(m.total(), 1);

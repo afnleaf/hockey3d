@@ -50,11 +50,20 @@ GameId -> lock(GameId)
     -> Serve: the full game record as one json
 ```
 
-Fetch has one result: a full `GameRecord`, or none. Any failed part means
-none. With none, the stored record is served if present, else 502.
+A finished game (FINAL/OFF) is served from the store at once. If it is due,
+one background fetch corrects the row for the next open. Other states fetch
+before the reply. Each NHL request times out after 5 s.
+
+A failed pbp means no new record: the stored one is served if present, else
+502. Failed shifts do not block the game: the stored shifts are kept, or
+`shifts` is `null`.
+
+`prefetch_games.sh` stores the previous day's finished games, one at a time.
+A systemd timer runs it at 04:00 Eastern.
 
 - `refetch::due(&GameRecord, now) -> bool`: FUT/PRE 60 s, LIVE/CRIT 15 s,
-  FINAL/OFF 600 s for 7 days after `off_since`, then 4 h.
+  FINAL/OFF 600 s for 7 days after `off_since`, then 4 h; 60 s while
+  `shifts` is `null`.
 - `fetch(GameId, old: Option<&GameRecord>, now) -> Result<GameRecord, FetchError>`:
   joins the two parts into one JSON `body`, parses pbp `gameState`, sets
   `off_since`, hashes `body`.
