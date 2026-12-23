@@ -278,6 +278,17 @@ fn count(dir: &std::path::Path, table: &str) -> i64 {
         .unwrap()
 }
 
+/// The relay replies before its writer saves a schedule or a logo.
+async fn until_count(dir: &std::path::Path, table: &str, want: i64) {
+    for _ in 0..200 {
+        if count(dir, table) == want {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("{table} never held {want} rows");
+}
+
 fn assert_only_db(dir: &std::path::Path) {
     for f in std::fs::read_dir(dir).unwrap() {
         let name = f.unwrap().file_name().into_string().unwrap();
@@ -771,9 +782,9 @@ async fn schedule_is_proxied_and_cached() {
         assert_eq!(r.headers()["access-control-allow-origin"], "*");
         assert_eq!(r.headers()["cache-control"], "max-age=20");
         assert!(r.text().await.unwrap().contains(r#""date":"2026-10-31""#));
+        until_count(e.dir.path(), "schedules", 1).await;
     }
     assert_eq!(m.total(), 1);
-    assert_eq!(count(e.dir.path(), "schedules"), 1);
     e.tick(20);
     assert_eq!(c.get(&url).send().await.unwrap().status(), 200);
     assert_eq!(m.total(), 2);
@@ -940,12 +951,12 @@ async fn logo_is_ungated_cached_and_cors_enabled() {
         let file = name.rsplit('/').next().unwrap();
         assert_eq!(r.text().await.unwrap(), format!("<svg id=\"{file}\"/>"));
     }
+    until_count(d.path(), "logos", 5).await;
     let again = reqwest::get(format!("{relay}/logo/nhl/TOR_dark.svg"))
         .await
         .unwrap();
     assert_eq!(again.status(), 200);
     assert_eq!(m.total(), 5);
-    assert_eq!(count(d.path(), "logos"), 5);
     assert_only_db(d.path());
 }
 
