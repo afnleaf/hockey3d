@@ -27,11 +27,12 @@
 
 ## Infra
 - [] nhl edge 2.0 api relay
+- [] nhl goal replays
+- [x] decide what this relay is allowed to do
+- [x] convert nhl api to our data format and db? (serialized json -> real data)
+- [x] pre commit hooks (tests)
+- [x] deploy index of the app automatically (pre push hooks)
 - [] probably move to a cloudflare worker
-- [] decide what this relay is allowed to do
-- [] convert nhl api to our data format and db? (serialized json -> real data)
-- [] pre commit hooks
-- [] deploy index of the app automatically
 
 ## Stats
 - [] study other hockey statistics websites

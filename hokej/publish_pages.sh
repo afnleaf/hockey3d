@@ -16,6 +16,7 @@ fail() { echo "publish stopped: $1" >&2; exit 1; }
 cargo test --quiet --manifest-path ../nhl_record_relay/Cargo.toml \
   || fail "relay tests failed"
 env -u RELAY_BASE ./build_histos.sh || fail "build failed"
+bun test || fail "front-end tests failed"
 node check_page.mjs "$page" || fail "page check failed"
 
 scratch=$(mktemp -d)

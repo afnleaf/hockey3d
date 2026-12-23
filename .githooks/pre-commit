@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Runs the tests for the parts of the repo that a commit changes.
+# Enable once per clone: git config core.hooksPath .githooks
+set -euo pipefail
+
+if ! git diff --cached --quiet -- hokej; then
+  (cd hokej && bun install --frozen-lockfile --silent && bun test)
+fi
+if ! git diff --cached --quiet -- nhl_record_relay; then
+  (cd nhl_record_relay && cargo test --quiet)
+fi

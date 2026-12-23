@@ -32,8 +32,9 @@ Environment variables, defaults in `nhl_record_relay/src/defaults.rs`:
 
 ## Client side
 - `hokej/build_histos.sh` bakes `RELAY_BASE` (default `https://hokej-relay.stezup.dev`) into the page.
-- A push to `origin/main` that changes `hokej/` publishes the page. `.githooks/pre-push` runs `hokej/publish_pages.sh`: relay tests, build, a headless Chrome check against the live relay, then a commit of `hokej.html` to `afnleaf.github.io` and `chetgdp.github.io`. A failure stops the push.
-- Enable the hook once per clone: `git config core.hooksPath .githooks`. `git push --no-verify` skips it. `git push --dry-run` still runs it and publishes.
+- A push to `origin/main` that changes `hokej/` publishes the page. `.githooks/pre-push` runs `hokej/publish_pages.sh`: relay tests, build, front-end tests, a headless Chrome check against the live relay, then a commit of `hokej.html` to `afnleaf.github.io` and `chetgdp.github.io`. A failure stops the push.
+- `.githooks/pre-commit` runs the front-end tests when a commit changes `hokej/`, and the relay tests (about 15 s) when it changes `nhl_record_relay/`. It tests the working folder, so a change you forgot to stage can hide a failure.
+- Enable both hooks once per clone: `git config core.hooksPath .githooks`. `--no-verify` on `git commit` or `git push` skips them. `git push --dry-run` still runs the push hook and publishes.
 - Relay changes are deployed by hand on the box. Deploy them before a page that needs them.
 - `#relay=URL` in the page hash overrides the relay for one tab.
 - Without a baked base, the page uses its own origin, or `http://127.0.0.1:8790` from `file://`.
