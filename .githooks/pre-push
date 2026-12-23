@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Publishes the page when a push to origin/main changes hokej/.
+# Enable once per clone: git config core.hooksPath .githooks
+set -euo pipefail
+
+[[ "$1" == origin ]] || exit 0
+
+while read -r _ local_sha remote_ref remote_sha; do
+  [[ "$remote_ref" == refs/heads/main ]] || continue
+  # An all-zero hash means the push deletes the branch.
+  [[ "$local_sha" =~ ^0+$ ]] && continue
+  if git cat-file -e "$remote_sha^{commit}" 2>/dev/null \
+    && git diff --quiet "$remote_sha" "$local_sha" -- hokej; then
+    continue
+  fi
+  # The build reads the working tree, so it must be the commit being pushed.
+  if [[ "$local_sha" != "$(git rev-parse HEAD)" ]]; then
+    echo "pre-push: check out the commit you push to main, then push again" >&2
+    exit 1
+  fi
+  hokej/publish_pages.sh </dev/null
+done

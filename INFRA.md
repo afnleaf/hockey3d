@@ -31,7 +31,10 @@ Environment variables, defaults in `nhl_record_relay/src/defaults.rs`:
 - `RELAY_INDEX`: local use only, serves `output/index.html` at `/` (see `hokej/serve_local.sh`).
 
 ## Client side
-- `hokej/build_histos.sh` bakes `RELAY_BASE` (default `https://hokej-relay.stezup.dev`) into the page and copies it to the `afnleaf.github.io` and `chetgdp.github.io` Pages repos.
+- `hokej/build_histos.sh` bakes `RELAY_BASE` (default `https://hokej-relay.stezup.dev`) into the page.
+- A push to `origin/main` that changes `hokej/` publishes the page. `.githooks/pre-push` runs `hokej/publish_pages.sh`: relay tests, build, a headless Chrome check against the live relay, then a commit of `hokej.html` to `afnleaf.github.io` and `chetgdp.github.io`. A failure stops the push.
+- Enable the hook once per clone: `git config core.hooksPath .githooks`. `git push --no-verify` skips it. `git push --dry-run` still runs it and publishes.
+- Relay changes are deployed by hand on the box. Deploy them before a page that needs them.
 - `#relay=URL` in the page hash overrides the relay for one tab.
 - Without a baked base, the page uses its own origin, or `http://127.0.0.1:8790` from `file://`.
 

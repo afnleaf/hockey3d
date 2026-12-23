@@ -7,9 +7,14 @@
       "dependencies": {
         "three": "0.132.2",
       },
+      "devDependencies": {
+        "playwright-core": "1.66.1",
+      },
     },
   },
   "packages": {
+    "playwright-core": ["playwright-core@1.66.1", "", { "bin": { "playwright-core": "cli.js" } }, "sha512-lP5efAl+gYWinAxY57w9Nmrx84KG5xTxwNkMp+wygEFVXHLLjSIoVqRqW0DgJlLcTdr4qOKjyiyMb3tLHxJBAg=="],
+
     "three": ["three@0.132.2", "", {}, "sha512-0wcR7LxxkXMn6Gi58gEs3QvY8WpTVXA31L2VOvpjm4ZPYFRHCZC13UqynheFoS5OXDYgtBneN0dhbaNBE8iLhQ=="],
   }
 }
