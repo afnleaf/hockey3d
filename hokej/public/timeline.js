@@ -4,6 +4,7 @@ import { onFrame } from "./scene.js";
 import { bottomSlot, DESK_QUERY, PHONE_QUERY } from "./hud.js";
 import { iconSvg } from "./icons.js";
 import { secondsToMmss } from "./parse.js";
+import { tideScale } from "./tide.js";
 
 const MIN_SPEED = 1;
 const MAX_SPEED = 120;
@@ -272,12 +273,11 @@ export function setMarkers(items, gamePeriods = []) {
 
 const sideClass = (s) => s === 0 ? "a" : s === 1 ? "h" : "n";
 
-// Shot pressure: the bar's midline plus the slope that puts 110 shots per 60
-// (twice league average) 38px from it. The 150 cap reaches below the track,
-// so the SVG does not clip.
+// Shot pressure grows from the bar's midline. The tallest home curve reaches
+// below the track, so the SVG does not clip.
 const SVG_NS = "http://www.w3.org/2000/svg";
 const TIDE_CENTER = 54;
-const TIDE_SCALE = 38 / 110;
+const TIDE_HEIGHT = 52;
 
 // series: [{ start, length, step, away: Float32Array, home: Float32Array }]
 // in shots per 60, from tide.js. spans: [{ start, end, side }] where skater
@@ -296,10 +296,8 @@ function layoutTide() {
     tideSvg.setAttribute("viewBox", `0 0 ${width} ${height}`);
     const xAt = (t) => duration ? t / duration * width : 0;
     const els = [];
-    // 110 shots per 60 sits within the band, so this straight scale keeps
-    // every chart on the same axis.
-    const yAt = (side, v) => TIDE_CENTER + (side === 0 ? -1 : 1)
-        * Math.min(v, 150) * TIDE_SCALE;
+    const scale = tideScale(tide, TIDE_HEIGHT);
+    const yAt = (side, v) => TIDE_CENTER + (side === 0 ? -1 : 1) * v * scale;
     const areaPath = (side, include) => {
         let d = "";
         for (const p of tide) {

@@ -8,12 +8,26 @@ const ATTEMPTS = new Set(["shot-on-goal", "missed-shot", "blocked-shot", "goal"]
 // scale; 60 matches the peaks of his 2026-12-06 SJS at PIT chart.
 const SHAPE = 60;
 const STEP = 2;
+// Above the highest peak (275) in the 34 games of 2026-12-19 to 12-22.
+const FULL_HEIGHT = 280;
 
 const INV_SQRT_2PI = 1 / Math.sqrt(2 * Math.PI);
 
 // Unit-area normal bell, density per second.
 function bell(d, s) {
     return INV_SQRT_2PI / s * Math.exp(-0.5 * (d / s) ** 2);
+}
+
+// Pixels per unit of pressure for a chart `height` px tall on each side. The
+// scale is the same in every game so heights compare between games, except
+// that a game with a higher peak shrinks until the peak fits.
+export function tideScale(series, height) {
+    let peak = FULL_HEIGHT;
+    for (const p of series) {
+        for (const v of p.away) peak = Math.max(peak, v);
+        for (const v of p.home) peak = Math.max(peak, v);
+    }
+    return height / peak;
 }
 
 export function tideSeries(game, shape = SHAPE) {

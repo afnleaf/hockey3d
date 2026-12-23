@@ -23,7 +23,7 @@
 - [] cohesive design on all screen sizes and touch vs mouse
 - [] loading game spinner
 - [] figure out overall more cohesive philosophy to *Clear Design*
-- [] fix shot pressure wave
+- [x] fix shot pressure wave: every peak fits, smaller, shots per 60 minutes
 
 ## Infra
 - [] nhl edge 2.0 api relay
